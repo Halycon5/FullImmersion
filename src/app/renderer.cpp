@@ -670,11 +670,11 @@ void Renderer::present(UINT sync_interval) {
   if (swap_) swap_->Present(sync_interval, 0);
 }
 
-}  // namespace fi
-
 std::array<float, 3> Renderer::average_colour(const std::wstring& asset_dir, const std::string& name) {
   bool miss = false;
   texture(asset_dir, name, miss);
   auto it = averages_.find(name);
   return it == averages_.end() ? std::array<float, 3>{0.5f, 0.5f, 0.5f} : it->second;
 }
+
+}  // namespace fi
