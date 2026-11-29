@@ -2,6 +2,7 @@
 #include "core/json.h"
 #include "core/agents.h"
 #include "core/room.h"
+#include "core/scene.h"
 #include <cstdio>
 #include <cmath>
 
@@ -265,6 +266,38 @@ static void test_agents_presence_notes_and_refusals() {
   CHECK(s.status == 200 && json::parse(s.body, v) && v.get("panels") && v.get("panels")->a.size() == 1);
 }
 
+static void test_city8_apartment() {
+  Scene s = make_city8_apartment(-1.2f);
+  CHECK(s.triangles() > 100 && !s.lights.empty());
+  CHECK(s.can_stand(0, 0));          // you start in the middle
+  CHECK(!s.can_stand(0, -10));       // not out of the window
+  Vec3 p{100, 0, -100};
+  s.clamp_to_floor(p);
+  CHECK(s.can_stand(p.x, p.z));
+  // The room's big surfaces (walls, floor, ceiling) face into it, toward where you stand.
+  int facing_away = 0;
+  for (size_t i = 0; i + 3 < s.vertices.size(); i += 4) {
+    Vec3 mid{0, 0, 0};
+    for (int k = 0; k < 4; ++k) mid = mid + Vec3{s.vertices[i + k].px, s.vertices[i + k].py, s.vertices[i + k].pz} * 0.25f;
+    Vec3 n{s.vertices[i].nx, s.vertices[i].ny, s.vertices[i].nz};
+    bool inside = std::fabs(mid.x) < 4.3f && mid.z > -4.7f && mid.z < 3.5f && mid.y > -1.3f && mid.y < 2.1f;
+    Vec3 e1{s.vertices[i + 1].px - s.vertices[i].px, s.vertices[i + 1].py - s.vertices[i].py, s.vertices[i + 1].pz - s.vertices[i].pz};
+    Vec3 e2{s.vertices[i + 3].px - s.vertices[i].px, s.vertices[i + 3].py - s.vertices[i].py, s.vertices[i + 3].pz - s.vertices[i].pz};
+    bool big = length(cross(e1, e2)) > 3.0f;  // the walls, floor and ceiling (not the backs of boxes against them)
+    bool wall = inside && big && (std::fabs(std::fabs(mid.x) - 4.2f) < 0.02f || std::fabs(mid.z - 3.4f) < 0.02f ||
+                           std::fabs(mid.z + 4.6f) < 0.02f || std::fabs(mid.y + 1.2f) < 0.01f || std::fabs(mid.y - 2.0f) < 0.005f);
+    if (wall && dot(n, Vec3{0, 0, 0} - mid) <= 0) {
+      ++facing_away;
+      std::printf("  faces away: quad at (%.2f %.2f %.2f) normal (%.1f %.1f %.1f)\n", mid.x, mid.y, mid.z, n.x, n.y, n.z);
+    }
+  }
+  CHECK(facing_away == 0);
+  // Batches cover every index once.
+  uint32_t total = 0;
+  for (auto& b : s.batches) total += b.count;
+  CHECK(total == s.indices.size());
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -278,6 +311,7 @@ int main() {
   test_reattach();
   test_agents_arrange_a_workspace();
   test_agents_presence_notes_and_refusals();
+  test_city8_apartment();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

@@ -39,6 +39,7 @@ struct Hit {
 };
 
 struct Camera {
+  Vec3 pos;         // where you stand (your eyes); the origin is your desk, where the panels are arranged round
   float yaw = 0;    // radians, positive turns right
   float pitch = 0;  // radians, positive looks up
   float fov_y = 70.0f * kPi / 180.0f;
@@ -58,6 +59,7 @@ Vec3 handle_point(const Panel& p);  // the middle of the panel's handle
 struct Room {
   std::vector<Panel> panels;
   Camera camera;
+  std::string scene = "city8";  // the surroundings: "city8" (the apartment) or "none" (the plain grid)
 
   std::optional<Hit> pick(const Ray& ray) const;  // the nearest panel the ray meets, front side only
   // Where a panel at `distance` from you would go to sit on the ray: its yaw and height. The ray may start

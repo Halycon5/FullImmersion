@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 enable_testing()
 
 # fi_core: the room itself (panels, pointing, layouts). No platform, no GPU: builds and tests anywhere.
-add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp)
+add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp)
 target_include_directories(fi_core PUBLIC src)
 add_executable(fi_tests tests/test_core.cpp)
 target_link_libraries(fi_tests PRIVATE fi_core)

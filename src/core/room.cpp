@@ -24,12 +24,13 @@ Ray Camera::ray(float px, float py, float w, float h) const {
   basis(f, r, u);
   float ty = std::tan(fov_y / 2), tx = ty * w / h;
   float x = (px + 0.5f) / w * 2 - 1, y = 1 - (py + 0.5f) / h * 2;
-  return {{0, 0, 0}, normalize(f + r * (x * tx) + u * (y * ty))};
+  return {pos, normalize(f + r * (x * tx) + u * (y * ty))};
 }
 
 bool Camera::project(Vec3 p, float w, float h, float& px, float& py) const {
   Vec3 f, r, u;
   basis(f, r, u);
+  p = p - pos;
   float z = dot(p, f);
   if (z <= 1e-4f) return false;
   float ty = std::tan(fov_y / 2), tx = ty * w / h;
@@ -91,8 +92,15 @@ void Room::place_on_ray(const Ray& ray, float distance, float& yaw, float& heigh
 }
 
 void Room::place_new(Panel& p) const {
-  Ray r{{0, 0, 0}, normalize(camera.look())};
-  place_on_ray(r, p.distance, p.yaw, p.height);
+  Ray r{camera.pos, normalize(camera.look())};
+  if (length(Vec3{camera.pos.x, 0, camera.pos.z}) < 0.3f) {
+    place_on_ray(r, p.distance, p.yaw, p.height);
+  } else {  // away from your desk: just in front of you, where you look
+    Vec3 at = camera.pos + r.dir * 1.2f;
+    p.yaw = std::atan2(at.x, -at.z);
+    p.distance = std::clamp(length(Vec3{at.x, 0, at.z}), 0.6f, 8.0f);
+    p.height = at.y;
+  }
   // Step to the side until it isn't on top of another panel's middle.
   for (int tries = 0; tries < 12; ++tries) {
     bool clash = false;
@@ -106,7 +114,8 @@ void Room::place_new(Panel& p) const {
 std::string Room::to_json() const {
   using json::number;
   using json::quote;
-  std::string o = "{\n  \"version\": 1,\n  \"camera\": {\"yaw\": " + number(camera.yaw) +
+  std::string o = "{\n  \"version\": 1,\n  \"scene\": " + quote(scene) + ",\n  \"camera\": {\"x\": " +
+                  number(camera.pos.x) + ", \"z\": " + number(camera.pos.z) + ", \"yaw\": " + number(camera.yaw) +
                   ", \"pitch\": " + number(camera.pitch) + ", \"fov_y\": " + number(camera.fov_y) +
                   "},\n  \"panels\": [";
   for (size_t i = 0; i < panels.size(); ++i) {
@@ -126,9 +135,12 @@ bool Room::from_json(const std::string& text) {
   Room r;
   if (auto c = v.get("camera")) {
     r.camera.yaw = (float)c->num("yaw", 0);
+    r.camera.pos.x = std::clamp((float)c->num("x", 0), -50.0f, 50.0f);
+    r.camera.pos.z = std::clamp((float)c->num("z", 0), -50.0f, 50.0f);
     r.camera.pitch = (float)c->num("pitch", 0);
     r.camera.fov_y = std::clamp((float)c->num("fov_y", r.camera.fov_y), 0.3f, 2.5f);
   }
+  r.scene = v.str("scene", r.scene);
   if (auto ps = v.get("panels"); ps && ps->kind == json::Value::Kind::Array) {
     for (auto& e : ps->a) {
       Panel p;
