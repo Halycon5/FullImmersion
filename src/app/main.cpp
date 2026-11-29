@@ -35,6 +35,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <share.h>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -1052,7 +1053,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   g_app = &app;
   std::wstring dir = data_dir();
   app.layout_path = dir + L"\\layout.json";
-  _wfopen_s(&g_log, (dir + L"\\log.txt").c_str(), L"a");
+  g_log = _wfsopen((dir + L"\\log.txt").c_str(), L"a", _SH_DENYWR);  // others may read it while we run
   logf("--- FullImmersion starting");
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
