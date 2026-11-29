@@ -62,6 +62,7 @@ struct Xr::Impl {
   XrTime last_time = 0;
   XrFrameState frame_state{XR_TYPE_FRAME_STATE};
   XrView eye_views_[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+  Rig rig, frame_rig;  // the one asked for, and the one this frame was begun with
 
   XrPath path(const char* s) {
     XrPath p = XR_NULL_PATH;
@@ -193,6 +194,7 @@ LUID Xr::adapter() const { return m->luid; }
 std::string Xr::runtime_name() const { return m->runtime; }
 uint32_t Xr::max_layers() const { return m->max_layers; }
 float Xr::floor_y() const { return m->floor; }
+void Xr::set_rig(const Rig& rig) { m->rig = rig; }
 bool Xr::running() const { return m->running; }
 
 bool Xr::start(ID3D11Device* device, Renderer* renderer, std::string& err) {
@@ -333,6 +335,8 @@ bool Xr::begin(XrFrame& f) {
   m->last_time = t;
   f.should_render = m->frame_state.shouldRender;
   m->find_floor();
+  m->frame_rig = m->rig;
+  const Rig& rig = m->frame_rig;
 
   // The controllers, only while we have the focus.
   if (m->state == XR_SESSION_STATE_FOCUSED) {
@@ -350,7 +354,7 @@ bool Xr::begin(XrFrame& f) {
         (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
         (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
       hand.tracked = true;
-      hand.aim = to_pose(loc.pose);
+      hand.aim = rig.to_room(to_pose(loc.pose));
     }
     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
     gi.subactionPath = m->hand_path[h];
@@ -380,7 +384,7 @@ bool Xr::begin(XrFrame& f) {
   if (XR_FAILED(xrLocateViews(m->session, &vli, &vs, 2, &n, views)) || n != 2) f.should_render = false;
   for (int e = 0; e < 2; ++e) {
     auto& fov = views[e].fov;
-    f.eyes[e] = View::of_pose(to_pose(views[e].pose), std::tan(fov.angleLeft), std::tan(fov.angleRight),
+    f.eyes[e] = View::of_pose(rig.to_room(to_pose(views[e].pose)), std::tan(fov.angleLeft), std::tan(fov.angleRight),
                               std::tan(fov.angleDown), std::tan(fov.angleUp));
     f.eyes[e].floor_y = m->floor;
     m->eye_views_[e] = views[e];
@@ -388,7 +392,7 @@ bool Xr::begin(XrFrame& f) {
   XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
   if (XR_SUCCEEDED(xrLocateSpace(m->view_space, m->local, t, &head)) &&
       (head.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
-    f.head = to_pose(head.pose);
+    f.head = rig.to_room(to_pose(head.pose));
   return true;
 }
 
@@ -441,7 +445,7 @@ void Xr::end(const XrFrame& f, const std::vector<PanelDraw>& room, const std::ve
       q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
       q.subImage.swapchain = c.handle;
       q.subImage.imageRect = {{0, 0}, {(int32_t)c.w, (int32_t)c.h}};
-      q.pose = to_xr({quat_axis_angle({0, 1, 0}, -p->panel->yaw), p->panel->centre()});
+      q.pose = to_xr(m->frame_rig.to_local({quat_axis_angle({0, 1, 0}, -p->panel->yaw), p->panel->centre()}));
       q.size = {p->panel->width, p->panel->panel_height()};
       quads.push_back(q);
     }
@@ -463,7 +467,7 @@ void Xr::end(const XrFrame& f, const std::vector<PanelDraw>& room, const std::ve
       q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
       q.subImage.swapchain = m->dot.handle;
       q.subImage.imageRect = {{0, 0}, {64, 64}};
-      q.pose = to_xr({quat_axis_angle({0, 1, 0}, -d.yaw), d.at});
+      q.pose = to_xr(m->frame_rig.to_local({quat_axis_angle({0, 1, 0}, -d.yaw), d.at}));
       q.size = {0.014f, 0.014f};
       quads.push_back(q);
     }

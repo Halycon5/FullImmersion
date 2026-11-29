@@ -57,6 +57,9 @@ class Xr {
   std::string runtime_name() const;
   uint32_t max_layers() const;
   float floor_y() const;
+  // Where the play space stands in the room (walking, turning). Taken at begin(): poses come out of begin() in
+  // the room's space, and end() puts the layers back into the headset's.
+  void set_rig(const Rig& rig);
 
  private:
   struct Impl;

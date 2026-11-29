@@ -298,6 +298,31 @@ static void test_city8_apartment() {
   CHECK(total == s.indices.size());
 }
 
+static void test_rig() {
+  Rig rig;
+  rig.pos = {1, 0, -2};
+  rig.yaw = kPi / 2;  // turned to face right (+x)
+  Pose local;
+  local.position = {0, 1.6f, -1};  // a metre ahead of the play space's middle
+  Pose room = rig.to_room(local);
+  CHECK(near(room.position.x, 2) && near(room.position.y, 1.6f) && near(room.position.z, -2));
+  Vec3 fwd = rotate(room.orientation, {0, 0, -1});
+  CHECK(near(fwd.x, 1) && near(fwd.z, 0));
+  Pose back = rig.to_local(room);
+  CHECK(near(back.position.x, 0) && near(back.position.y, 1.6f) && near(back.position.z, -1));
+  Vec3 bf = rotate(back.orientation, {0, 0, -1});
+  CHECK(near(bf.x, 0) && near(bf.z, -1));
+  // A camera that has walked picks from where it stands.
+  Room r;
+  Panel p;
+  p.yaw = 0, p.distance = 1.4f, p.height = 0, p.width = 1, p.aspect = 0.6f;
+  r.panels.push_back(p);
+  r.camera.pos = {0, 0, 0.6f};
+  Ray ray = r.camera.ray(640, 360, 1280, 720);
+  auto h = r.pick(ray);
+  CHECK(h && near(h->t, 2.0f));
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -312,6 +337,7 @@ int main() {
   test_agents_arrange_a_workspace();
   test_agents_presence_notes_and_refusals();
   test_city8_apartment();
+  test_rig();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

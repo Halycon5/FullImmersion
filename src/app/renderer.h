@@ -4,6 +4,8 @@
 #pragma once
 #include "common/desktop.h"
 #include "core/room.h"
+#include "core/scene.h"
+#include <string>
 
 namespace fi {
 
@@ -52,12 +54,43 @@ class Renderer {
 
   // A small round dot drawn into any target: the pointer's tip, for a quad layer.
   void draw_dot(ID3D11RenderTargetView* rtv, UINT size);
+
+  // The surroundings, drawn round everything (null takes them away). Textures are PNGs from `asset_dir`, each
+  // loaded once and kept; a missing one is drawn grey. Returns how many textures were missing.
+  int set_scene(const Scene* scene, const std::wstring& asset_dir);
+  bool has_scene() const { return scene_indices_ > 0; }
   // A picture copied (and scaled) into any target: a window into its quad layer's swapchain.
   void blit(ID3D11ShaderResourceView* srv, ID3D11RenderTargetView* rtv, UINT w, UINT h);
 
  private:
   void make_targets();
   void draw_beams(const std::vector<Beam>& beams, bool behind);
+  void draw_scene();
+  ID3D11DepthStencilView* depth_for(UINT w, UINT h);
+  ID3D11ShaderResourceView* texture(const std::wstring& dir, const std::string& name, bool& missing);
+  struct Depth {
+    UINT w = 0, h = 0;
+    winrt::com_ptr<ID3D11DepthStencilView> dsv;
+  };
+  std::vector<Depth> depths_;  // one for each size drawn into (the window, the eyes)
+  struct SceneDraw {
+    ID3D11ShaderResourceView* srv = nullptr;
+    Shade shade = Shade::Lit;
+    float tint[4] = {1, 1, 1, 1};  // rgb, strength
+    uint32_t first = 0, count = 0;
+  };
+  std::vector<SceneDraw> scene_draws_;
+  std::vector<std::pair<std::string, winrt::com_ptr<ID3D11ShaderResourceView>>> textures_;
+  winrt::com_ptr<ID3D11Buffer> scene_vb_, scene_ib_, cb_scene_;
+  winrt::com_ptr<ID3D11InputLayout> scene_layout_;
+  winrt::com_ptr<ID3D11VertexShader> vs_scene_;
+  winrt::com_ptr<ID3D11PixelShader> ps_scene_;
+  winrt::com_ptr<ID3D11SamplerState> wrap_;
+  winrt::com_ptr<ID3D11BlendState> add_;
+  winrt::com_ptr<ID3D11DepthStencilState> ds_off_, ds_write_, ds_test_;
+  UINT scene_indices_ = 0;
+  float scene_lights_[8 * 8 + 4] = {};  // ambient + count, then each light's position and radius, then its colour
+  int scene_light_count_ = 0;
   winrt::com_ptr<ID3D11Device> device_;
   winrt::com_ptr<ID3D11DeviceContext> ctx_;
   winrt::com_ptr<IDXGISwapChain1> swap_;

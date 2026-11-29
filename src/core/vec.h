@@ -43,4 +43,23 @@ struct Pose {
   Vec3 position;
 };
 
+inline Quat operator*(Quat a, Quat b) {  // b first, then a
+  return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+          a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+inline Quat conjugate(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
+
+// Where your play space stands in the room: walking moves it, turning turns it. The headset tracks you inside
+// it (its LOCAL space); the room's panels and walls are in the room's space.
+struct Rig {
+  Vec3 pos;        // on the floor's plane (y stays 0)
+  float yaw = 0;   // radians, positive turns right, as everywhere
+  Quat turn() const { return quat_axis_angle({0, 1, 0}, -yaw); }
+  Pose to_room(const Pose& local) const { return {turn() * local.orientation, pos + rotate(turn(), local.position)}; }
+  Pose to_local(const Pose& room) const {
+    Quat back = conjugate(turn());
+    return {back * room.orientation, rotate(back, room.position - pos)};
+  }
+};
+
 }  // namespace fi
