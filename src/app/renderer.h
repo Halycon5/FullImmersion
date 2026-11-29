@@ -5,7 +5,10 @@
 #include "common/desktop.h"
 #include "core/room.h"
 #include "core/scene.h"
+#include <array>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace fi {
 
@@ -59,13 +62,15 @@ class Renderer {
   // loaded once and kept; a missing one is drawn grey. Returns how many textures were missing.
   int set_scene(const Scene* scene, const std::wstring& asset_dir);
   bool has_scene() const { return scene_indices_ > 0; }
+  // A texture's average colour (linear, 0..1), loading it if it isn't yet: what a sign would light round it with.
+  std::array<float, 3> average_colour(const std::wstring& asset_dir, const std::string& name);
   // A picture copied (and scaled) into any target: a window into its quad layer's swapchain.
   void blit(ID3D11ShaderResourceView* srv, ID3D11RenderTargetView* rtv, UINT w, UINT h);
 
  private:
   void make_targets();
   void draw_beams(const std::vector<Beam>& beams, bool behind);
-  void draw_scene();
+  void draw_scene(Vec3 eye);
   ID3D11DepthStencilView* depth_for(UINT w, UINT h);
   ID3D11ShaderResourceView* texture(const std::wstring& dir, const std::string& name, bool& missing);
   struct Depth {
@@ -91,6 +96,8 @@ class Renderer {
   UINT scene_indices_ = 0;
   float scene_lights_[20 + 8 * 8] = {};  // SceneCB up to the tint: ambient, ground, moon, haze, then the lights
   int scene_light_count_ = 0;
+  std::vector<SceneLight> all_lights_;           // the scene's, the nearest 8 drawn with
+  std::map<std::string, std::array<float, 3>> averages_;  // each texture's average colour
   winrt::com_ptr<ID3D11Device> device_;
   winrt::com_ptr<ID3D11DeviceContext> ctx_;
   winrt::com_ptr<IDXGISwapChain1> swap_;

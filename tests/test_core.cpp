@@ -382,6 +382,20 @@ static void test_map() {
   Collider c2;
   c2.build(s);
   CHECK(c2.blocked({0, 0, 0}, {0, 0, -3}, 0.25f));  // the wall that was at x = 2 is now ahead
+  {  // a sign lights what's in front of it, in its colour
+    Scene g;
+    g.vertices = {{0, 0, 0, 0, 0, 1, 0, 0}, {2, 0, 0, 0, 0, 1, 1, 0}, {0, 2, 0, 0, 0, 1, 0, 1}};
+    g.indices = {0, 1, 2};
+    SceneBatch b;
+    b.texture = "map/greensign.png", b.shade = Shade::Glow, b.first = 0, b.count = 3;
+    g.batches = {b};
+    light_from_signs(g, [](const std::string& t) { return std::array<float, 3>{0.1f, t == "map/greensign.png" ? 0.8f : 0.f, 0.2f}; });
+    CHECK(g.lights.size() == 1);
+    if (!g.lights.empty()) {
+      CHECK(g.lights[0].pos.z > 0.4f && g.lights[0].pos.z < 0.6f);
+      CHECK(g.lights[0].rgb[1] > g.lights[0].rgb[0] * 4);
+    }
+  }
 }
 
 int main() {

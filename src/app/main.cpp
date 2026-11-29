@@ -470,6 +470,10 @@ struct App {
     if (spawn_at) sx = (*spawn_at)[0], sy = (*spawn_at)[1], sz = (*spawn_at)[2], syaw = (*spawn_at)[3];
     logf("map: desk at %.1f %.1f %.1f facing %.0f", sx, sy, sz, syaw);
     place_map(scene, {sx, sy, sz}, syaw * kPi / 180, floor);
+    // Its signs and screens light it, each in its own colour.
+    light_from_signs(scene, [&](const std::string& tex) {
+      return tex == "white" ? std::array<float, 3>{1, 1, 1} : renderer.average_colour(asset_dir, tex);
+    });
     collider.build(scene);
     return true;
   }

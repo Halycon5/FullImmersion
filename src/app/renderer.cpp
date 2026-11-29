@@ -2,6 +2,7 @@
 #include <d3dcompiler.h>
 #include <wincodec.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 
@@ -390,7 +391,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   ctx_->PSSetShader(ps_world_.get(), nullptr, 0);
   ctx_->Draw(3, 0);
 
-  if (has_scene()) draw_scene();
+  if (has_scene()) draw_scene(v.pos);
   ctx_->OMSetDepthStencilState(ds_test_.get(), 0);  // beams and panels: hidden behind walls, never hiding them
 
   auto put = [&](const ItemCB& ic) {
@@ -481,6 +482,19 @@ ID3D11ShaderResourceView* Renderer::texture(const std::wstring& dir, const std::
       px = {0xff404040u}, w = h = 1;  // grey: the room still stands without it
     }
   }
+  {  // its average colour, in linear light, weighted by how opaque it is (what a sign would cast)
+    double sum[3] = {0, 0, 0}, wsum = 0;
+    size_t step = std::max<size_t>(1, px.size() / 4096);
+    for (size_t i = 0; i < px.size(); i += step) {
+      uint32_t p = px[i];
+      double a = ((p >> 24) & 255) / 255.0;
+      for (int k = 0; k < 3; ++k) sum[k] += std::pow(((p >> (8 * k)) & 255) / 255.0, 2.2) * a;
+      wsum += a;
+    }
+    std::array<float, 3> avg{};
+    for (int k = 0; k < 3; ++k) avg[k] = wsum > 0 ? float(sum[k] / wsum) : 0.f;
+    averages_[name] = avg;
+  }
   // Full mips, made on the card: walls and the city are seen from far off and at grazing angles.
   D3D11_TEXTURE2D_DESC td{};
   td.Width = w, td.Height = h, td.MipLevels = 0, td.ArraySize = 1;
@@ -529,6 +543,7 @@ int Renderer::set_scene(const Scene* scene, const std::wstring& asset_dir) {
     }
   memset(scene_lights_, 0, sizeof scene_lights_);
   scene_light_count_ = int(std::min<size_t>(scene->lights.size(), 8));
+  all_lights_ = scene->lights;
   float* L = scene_lights_;
   L[0] = scene->ambient[0], L[1] = scene->ambient[1], L[2] = scene->ambient[2], L[3] = float(scene_light_count_);
   L[4] = scene->ground[0], L[5] = scene->ground[1], L[6] = scene->ground[2], L[7] = scene->fog_density;
@@ -546,7 +561,7 @@ int Renderer::set_scene(const Scene* scene, const std::wstring& asset_dir) {
   return missing;
 }
 
-void Renderer::draw_scene() {
+void Renderer::draw_scene(Vec3 eye) {
   UINT stride = sizeof(SceneVertex), offset = 0;
   ID3D11Buffer* vb = scene_vb_.get();
   ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
@@ -556,6 +571,21 @@ void Renderer::draw_scene() {
   ctx_->PSSetShader(ps_scene_.get(), nullptr, 0);
   float cb[4 * 23];
   memcpy(cb, scene_lights_, sizeof scene_lights_);
+  // The 8 lights that matter most here: the nearest, for their reach.
+  if (all_lights_.size() > 8) {
+    std::vector<std::pair<float, size_t>> by;
+    by.reserve(all_lights_.size());
+    for (size_t i = 0; i < all_lights_.size(); ++i)
+      by.push_back({length(all_lights_[i].pos - eye) - all_lights_[i].radius, i});
+    std::partial_sort(by.begin(), by.begin() + 8, by.end());
+    for (int i = 0; i < 8; ++i) {
+      auto& l = all_lights_[by[i].second];
+      float* p = &cb[20 + i * 4];
+      p[0] = l.pos.x, p[1] = l.pos.y, p[2] = l.pos.z, p[3] = l.radius;
+      float* c = &cb[20 + 32 + i * 4];
+      c[0] = l.rgb[0], c[1] = l.rgb[1], c[2] = l.rgb[2], c[3] = 0;
+    }
+  }
   for (auto& d : scene_draws_) {
     float* t = &cb[20 + 64];
     t[0] = d.tint[0], t[1] = d.tint[1], t[2] = d.tint[2], t[3] = d.tint[3];
@@ -641,3 +671,10 @@ void Renderer::present(UINT sync_interval) {
 }
 
 }  // namespace fi
+
+std::array<float, 3> Renderer::average_colour(const std::wstring& asset_dir, const std::string& name) {
+  bool miss = false;
+  texture(asset_dir, name, miss);
+  auto it = averages_.find(name);
+  return it == averages_.end() ? std::array<float, 3>{0.5f, 0.5f, 0.5f} : it->second;
+}

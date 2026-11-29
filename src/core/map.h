@@ -4,6 +4,8 @@
 // you). No platform, no GPU.
 #pragma once
 #include "core/scene.h"
+#include <array>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -26,6 +28,12 @@ struct MaterialLook {
 // no extension), or a stand-in of its kind (metal, brick, concrete, wood, glass...) tinted to suit.
 MaterialLook look_of(const std::string& material, const std::set<std::string>& have);
 void dress_map(Scene& s, const std::set<std::string>& have);  // looks for every batch; skipped ones dropped
+
+// The map comes with no lights: its signs and screens light what's round them. One light for each patch of
+// glowing triangles (`cell` metres square), in the colour `colour_of` gives for the batch's texture (its
+// average), half a metre out from the sign. After place_map. Added to the scene's lights.
+void light_from_signs(Scene& s, const std::function<std::array<float, 3>(const std::string&)>& colour_of,
+                      float cell = 4.0f);
 
 // The floor and walls, for walking. Built once from the scene's triangles.
 class Collider {

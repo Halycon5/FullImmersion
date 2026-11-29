@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <map>
+#include <tuple>
 
 namespace fi {
 
@@ -104,7 +106,7 @@ MaterialLook look_of(const std::string& m, const std::set<std::string>& have) {
   if (has(m, "glass") || has(m, "window")) {  // see-through, with a faint sheen: added on
     l.texture = "white";
     l.shade = Shade::Add;
-    tint(l, 0.05f, 0.07f, 0.09f);
+    tint(l, 0.018f, 0.024f, 0.03f);
     return l;
   }
   if (own) {
@@ -178,6 +180,49 @@ void dress_map(Scene& s, const std::set<std::string>& have) {
     kept.push_back(b);
   }
   s.batches = std::move(kept);  // the skipped triangles stay in the buffers, never drawn
+}
+
+void light_from_signs(Scene& s, const std::function<std::array<float, 3>(const std::string&)>& colour_of,
+                      float cell) {
+  struct Patch {
+    Vec3 at{}, out{};
+    float area = 0, rgb[3] = {0, 0, 0};
+  };
+  std::map<std::tuple<int, int, int>, Patch> patches;
+  for (auto& b : s.batches) {
+    if (b.shade != Shade::Glow) continue;
+    auto c = colour_of(b.texture);
+    float k[3] = {c[0] * b.tint[0], c[1] * b.tint[1], c[2] * b.tint[2]};
+    for (uint32_t i = b.first; i + 2 < b.first + b.count; i += 3) {
+      auto P = [&](uint32_t j) {
+        const SceneVertex& v = s.vertices[s.indices[j]];
+        return Vec3{v.px, v.py, v.pz};
+      };
+      Vec3 a = P(i), e = P(i + 1), f = P(i + 2);
+      Vec3 n = cross3(e - a, f - a);
+      float area = length(n) * 0.5f;
+      if (area < 1e-4f) continue;
+      Vec3 m = (a + e + f) * (1.0f / 3);
+      auto key = std::make_tuple(int(std::floor(m.x / cell)), int(std::floor(m.y / cell)), int(std::floor(m.z / cell)));
+      Patch& p = patches[key];
+      p.at = p.at + m * area;
+      const SceneVertex& v = s.vertices[s.indices[i]];
+      p.out = p.out + Vec3{v.nx, v.ny, v.nz} * area;
+      p.area += area;
+      for (int q = 0; q < 3; ++q) p.rgb[q] += k[q] * area;
+    }
+  }
+  for (auto& [key, p] : patches) {
+    if (p.area < 0.05f) continue;  // a speck
+    SceneLight l;
+    Vec3 out = length(p.out) > 1e-4f ? normalize(p.out) : Vec3{0, 0, 0};
+    l.pos = p.at * (1.0f / p.area) + out * 0.5f;
+    // Brighter the more sign there is; a big screen reaches further than a small one.
+    float size = std::min(1.0f, std::sqrt(p.area) / 2.0f);
+    for (int q = 0; q < 3; ++q) l.rgb[q] = p.rgb[q] / p.area * (1.2f + 1.8f * size);
+    l.radius = 4.0f + 6.0f * size;
+    s.lights.push_back(l);
+  }
 }
 
 void place_map(Scene& s, Vec3 spawn, float yaw, float floor_y) {
