@@ -127,8 +127,8 @@ MaterialLook look_of(const std::string& m, const std::set<std::string>& have) {
     l.texture = "concretewall08.png";
     tint(l, 0.08f, 0.14f, 0.15f);
   } else if (has(m, "citadel") || has(m, "combine") || has(m, "comshield")) {
-    l.texture = "citadel_metaldoor_co.png";
-    tint(l, 0.55f, 0.62f, 0.75f);
+    l.texture = "metalwall054a.png";  // the Combine's dark blue-grey plates (not the door's logo, tiled)
+    tint(l, 0.34f, 0.4f, 0.5f);
   } else if (has(m, "carpet") || has(m, "redrunner")) {
     l.texture = "labfloor02.png";
     tint(l, 0.5f, 0.28f, 0.25f);

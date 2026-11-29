@@ -358,7 +358,7 @@ static void test_map() {
   CHECK(look_of("toolsnodraw", have).skip);
   CHECK(look_of("woodfloor001a", have).texture == "map/woodfloor001a.png");
   CHECK(look_of("glasswindow070c", have).shade == Shade::Add);
-  CHECK(look_of("citadel_metalwall077a", have).texture == "citadel_metaldoor_co.png");
+  CHECK(look_of("citadel_metalwall077a", have).texture == "metalwall054a.png");
   CHECK(look_of("console-rations", {"console-rations"}).shade == Shade::Glow);
   dress_map(s, have);
   CHECK(s.batches.size() == 3);
