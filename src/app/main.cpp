@@ -464,7 +464,7 @@ struct App {
     }
     dress_map(scene, have);
     // Where your desk stands in the city: spawn.txt, "x y z yaw" (metres in the map's own space, degrees).
-    float sx = -175, sy = -84, sz = 40, syaw = 0;
+    float sx = -137.5f, sy = -49.7f, sz = -251.0f, syaw = 60;  // the neon hall by the Metropolice banner
     std::ifstream sp(dir + L"\\spawn.txt");
     if (sp) sp >> sx >> sy >> sz >> syaw;
     if (spawn_at) sx = (*spawn_at)[0], sy = (*spawn_at)[1], sz = (*spawn_at)[2], syaw = (*spawn_at)[3];
