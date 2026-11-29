@@ -39,7 +39,12 @@ struct Scene {
   std::vector<uint32_t> indices;
   std::vector<SceneBatch> batches;
   std::vector<SceneLight> lights;
-  float ambient[3] = {0.06f, 0.06f, 0.08f};
+  float ambient[3] = {0.06f, 0.06f, 0.08f};  // from above (the sky's light)
+  float ground[3] = {0.03f, 0.025f, 0.02f};  // from below (light bounced off the ground)
+  Vec3 sun_dir{0, 1, 0};                     // toward the moon or sun
+  float sun[3] = {0, 0, 0};
+  float fog[3] = {0.16f, 0.075f, 0.035f};    // the haze far things fade into
+  float fog_density = 0;                     // per metre; 0: none
   // Where you can walk: the floor's rectangle (x, z), kept a little in from the walls.
   float walk_min_x = 0, walk_max_x = 0, walk_min_z = 0, walk_max_z = 0;
   float floor_y = -1.2f;

@@ -89,7 +89,7 @@ class Renderer {
   winrt::com_ptr<ID3D11BlendState> add_;
   winrt::com_ptr<ID3D11DepthStencilState> ds_off_, ds_write_, ds_test_;
   UINT scene_indices_ = 0;
-  float scene_lights_[8 * 8 + 4] = {};  // ambient + count, then each light's position and radius, then its colour
+  float scene_lights_[20 + 8 * 8] = {};  // SceneCB up to the tint: ambient, ground, moon, haze, then the lights
   int scene_light_count_ = 0;
   winrt::com_ptr<ID3D11Device> device_;
   winrt::com_ptr<ID3D11DeviceContext> ctx_;

@@ -29,9 +29,13 @@
 #include "app/passthrough.h"
 #include "app/renderer.h"
 #include "app/xr.h"
+#include "core/map.h"
 #include "common/capture.h"
 #include "common/input.h"
 #include <set>
+#include <array>
+#include <cwctype>
+#include <optional>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -50,7 +54,7 @@ namespace {
 
 constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
-               kMenuSceneNone = 5;
+               kMenuSceneNone = 5, kMenuSceneFlat = 6;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 
@@ -134,6 +138,10 @@ struct App {
   HWND title_win = nullptr;  // the last title-bar question and its answer, so a still pointer asks once
   POINT title_at{};
   bool title_ans = false;
+  Collider collider;          // the map's floors and walls (empty in the apartment: it has walk bounds)
+  bool headless = false;      // --headless: no window shown, nothing saved; for agents' pictures (/look)
+  double quit_at = 0;
+  std::optional<std::array<float, 4>> spawn_at;  // --spawn x y z yaw: overrides map\\spawn.txt (for trying places)
   Rig rig;                    // the headset's play space in the room
   bool snap_ready = true;     // the right stick has come back to the middle since the last turn
 
@@ -179,6 +187,7 @@ struct App {
     else logf("layout unreadable: starting empty");
   }
   void save() {
+    if (headless) return;  // a look round for an agent changes nothing of yours
     std::wstring tmp = layout_path + L".tmp";
     {
       std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
@@ -359,6 +368,7 @@ struct App {
           start_carry(hit->panel, renderer.ray_through(room.camera, float(local.x), float(local.y)));
           break;
         }
+        if (!hit) take_keys();
         if (twice && !hit) {  // a double-click on the floor: walk there
           if (auto p = floor_at(local)) {
             walk_to = *p;
@@ -375,6 +385,7 @@ struct App {
       }
       case WM_MBUTTONDOWN:
         if (hit) break;
+        take_keys();
         SetCapture(hwnd);
         drag_from = local;
         drag = Drag::Walk;
@@ -402,53 +413,122 @@ struct App {
   }
 
   // --- the surroundings and walking ---
+  // "city8": RP_City8 itself (assets\\city8\\map\\rp_city8.fisc), or the small apartment if it isn't there;
+  // "apartment": the small one; "none": the grid.
   void apply_scene(float floor) {
-    if (room.scene == "city8") {
-      if (renderer.has_scene() && std::fabs(floor - scene_floor) < 0.01f) return;
-      scene = make_city8_apartment(floor);
-      scene_floor = floor;
-      int missing = renderer.set_scene(&scene, asset_dir);
-      logf("scene city8: %zu triangles, %zu lights, %d textures missing (from \"%s\")", scene.triangles(),
-           scene.lights.size(), missing, narrow(asset_dir).c_str());
-    } else if (renderer.has_scene()) {
-      renderer.set_scene(nullptr, L"");
-      scene = Scene{};
-      scene_floor = 1e9f;
-      logf("scene none");
+    if (room.scene == "none") {
+      if (renderer.has_scene()) {
+        renderer.set_scene(nullptr, L"");
+        scene = Scene{};
+        collider = Collider{};
+        scene_floor = 1e9f;
+        logf("scene none");
+      }
+      return;
     }
+    if (renderer.has_scene() && std::fabs(floor - scene_floor) < 0.01f) return;
+    std::string err;
+    bool map = room.scene == "city8" && load_map(floor, err);
+    if (!map) {
+      if (room.scene == "city8") logf("RP_City8's map: %s; the apartment instead", err.c_str());
+      scene = make_city8_apartment(floor);
+      collider = Collider{};
+    }
+    scene_floor = floor;
+    int missing = renderer.set_scene(&scene, asset_dir);
+    logf("scene %s: %zu triangles, %zu batches, %zu lights, %d textures missing (from \"%s\")",
+         map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
+         narrow(asset_dir).c_str());
+    settle();
   }
-  float floor_here() const { return vr && xr ? xr->floor_y() : -1.2f; }
+  bool load_map(float floor, std::string& err) {
+    std::wstring dir = asset_dir + L"\\map";
+    std::ifstream f(dir + L"\\rp_city8.fisc", std::ios::binary);
+    if (!f) {
+      err = "no rp_city8.fisc";
+      return false;
+    }
+    std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (!read_fisc(bytes, scene, err)) return false;
+    std::set<std::string> have;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*.png").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        std::string n = narrow(fd.cFileName);
+        n = n.substr(0, n.size() - 4);
+        std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        have.insert(n);
+      } while (FindNextFileW(h, &fd));
+      FindClose(h);
+    }
+    dress_map(scene, have);
+    // Where your desk stands in the city: spawn.txt, "x y z yaw" (metres in the map's own space, degrees).
+    float sx = -175, sy = -84, sz = 40, syaw = 0;
+    std::ifstream sp(dir + L"\\spawn.txt");
+    if (sp) sp >> sx >> sy >> sz >> syaw;
+    if (spawn_at) sx = (*spawn_at)[0], sy = (*spawn_at)[1], sz = (*spawn_at)[2], syaw = (*spawn_at)[3];
+    logf("map: desk at %.1f %.1f %.1f facing %.0f", sx, sy, sz, syaw);
+    place_map(scene, {sx, sy, sz}, syaw * kPi / 180, floor);
+    collider.build(scene);
+    return true;
+  }
+  float eye_height() const { return -scene_floor; }  // flat: the eyes stand this high over the floor
+  // Onto the floor under you (after a load, or a change of scene); back to the desk if there's none.
+  void settle() {
+    if (vr || collider.empty()) return;
+    float g;
+    Vec3& p = room.camera.pos;
+    if (collider.ground(p.x, p.z, p.y - eye_height() + 1.0f, 60, g)) p.y = g + eye_height();
+    else if (collider.ground(0, 0, 1.0f, 60, g)) p = {0, g + eye_height(), 0};
+    else p = {};
+  }
+  float floor_here() const {
+    if (vr && xr) return xr->floor_y();
+    return room.scene == "city8" ? -1.6f : -1.2f;  // walking a city: standing height
+  }
 
   void keep_in_room(Vec3& p) {
+    if (!collider.empty()) return;  // the map's walls do it
     if (renderer.has_scene()) scene.clamp_to_floor(p);
     p.x = std::clamp(p.x, -50.0f, 50.0f);
     p.z = std::clamp(p.z, -50.0f, 50.0f);
   }
   // Flat: a step `ahead` along where you look (level) and `right` of it, in metres.
-  void walk_by(float ahead, float right) {
+  void walk_by(float ahead, float right, bool gliding = false) {
     float sy = std::sin(room.camera.yaw), cy = std::cos(room.camera.yaw);
-    room.camera.pos.x += sy * ahead + cy * right;
-    room.camera.pos.z += -cy * ahead + sy * right;
-    room.camera.pos.y = 0;
-    keep_in_room(room.camera.pos);
-    walk_to.reset();
+    float dx = sy * ahead + cy * right, dz = -cy * ahead + sy * right;
+    Vec3& p = room.camera.pos;
+    if (!collider.empty()) {
+      // Long steps in short ones, so a wheel notch can't pass through a wall.
+      int n = std::max(1, int(std::ceil(std::sqrt(dx * dx + dz * dz) / 0.2f)));
+      for (int i = 0; i < n; ++i) {
+        Vec3 feet = collider.walk({p.x, p.y - eye_height(), p.z}, dx / n, dz / n);
+        p = {feet.x, feet.y + eye_height(), feet.z};
+      }
+    } else {
+      p.x += dx, p.z += dz, p.y = 0;
+      keep_in_room(p);
+    }
+    if (!gliding) walk_to.reset();
     touch();
   }
   // Where a pixel's ray meets the floor, if it does (looking down at it, not too far off).
   std::optional<Vec3> floor_at(POINT local) {
     Ray r = renderer.ray_through(room.camera, float(local.x), float(local.y));
-    float fy = renderer.has_scene() ? scene.floor_y : -1.2f;
+    float fy = renderer.has_scene() ? room.camera.pos.y - eye_height() : -1.2f;  // the floor you stand on
     if (r.dir.y > -0.05f) return std::nullopt;
     float t = (fy - r.origin.y) / r.dir.y;
     if (t <= 0 || t > 40) return std::nullopt;
     Vec3 p = r.origin + r.dir * t;
-    p.y = 0;
+    p.y = room.camera.pos.y;
     keep_in_room(p);
     return p;
   }
   void back_to_desk() {
     walk_to.reset();
     room.camera.pos = {};
+    settle();
     rig = Rig{};
     if (xr) xr->set_rig(rig);
     touch();
@@ -492,7 +572,8 @@ struct App {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuDesk, L"Back to my desk");
     HMENU around = CreatePopupMenu();
-    AppendMenuW(around, MF_STRING | (room.scene == "city8" ? MF_CHECKED : 0), kMenuSceneCity, L"City 8 apartment");
+    AppendMenuW(around, MF_STRING | (room.scene == "city8" ? MF_CHECKED : 0), kMenuSceneCity, L"City 8 (RP_City8)");
+    AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
     AppendMenuW(around, MF_STRING | (room.scene == "none" ? MF_CHECKED : 0), kMenuSceneNone, L"Nothing (the grid)");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)around, L"Surroundings");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -503,10 +584,11 @@ struct App {
     if (cmd >= kMenuPinBase && cmd - kMenuPinBase < wins.size()) pin(wins[cmd - kMenuPinBase]);
     else if (cmd == kMenuHide) toggle();
     else if (cmd == kMenuDesk) back_to_desk();
-    else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone) {
-      room.scene = cmd == kMenuSceneCity ? "city8" : "none";
+    else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone || cmd == kMenuSceneFlat) {
+      room.scene = cmd == kMenuSceneCity ? "city8" : cmd == kMenuSceneFlat ? "apartment" : "none";
+      room.camera.pos = {};  // a new place: start at the desk
+      scene_floor = 1e9f;
       apply_scene(floor_here());
-      if (!renderer.has_scene()) room.camera.pos = {};  // nothing to walk round in
       touch();
     }
     else if (cmd == kMenuQuit) running = false;
@@ -822,10 +904,16 @@ struct App {
       fwd = normalize(fwd);
       Vec3 right{-fwd.z, 0, fwd.x};
       Vec3 step = (fwd * l.stick_y + right * l.stick_x) * (1.6f * f.dt);
-      Vec3 to = head.position + step, kept = to;
-      keep_in_room(kept);  // your head stays inside the walls
-      rig.pos = rig.pos + step + Vec3{kept.x - to.x, 0, kept.z - to.z};
-      rig.pos.y = 0;
+      if (!collider.empty()) {  // your feet walk the map's floors; the play space follows them up and down
+        Vec3 feet{head.position.x, rig.pos.y + xr->floor_y(), head.position.z};
+        Vec3 to = collider.walk(feet, step.x, step.z);
+        rig.pos = {rig.pos.x + to.x - feet.x, to.y - xr->floor_y(), rig.pos.z + to.z - feet.z};
+      } else {
+        Vec3 to = head.position + step, kept = to;
+        keep_in_room(kept);  // your head stays inside the walls
+        rig.pos = rig.pos + step + Vec3{kept.x - to.x, 0, kept.z - to.z};
+        rig.pos.y = 0;
+      }
     }
     const XrHand& r = f.hands[1];
     if (!busy(1)) {
@@ -833,8 +921,9 @@ struct App {
         // Turn round your head, not the play space's middle: you stay where you are.
         Vec3 local = rig.to_local(Pose{{}, head.position}).position;
         rig.yaw += r.stick_x > 0 ? kPi / 6 : -kPi / 6;
+        float keep_y = rig.pos.y;
         rig.pos = head.position - rotate(rig.turn(), local);
-        rig.pos.y = 0;
+        rig.pos.y = keep_y;
         snap_ready = false;
         xr->pulse(1, 0.01f, 0.2f);
       } else if (std::fabs(r.stick_x) < 0.3f) {
@@ -860,7 +949,7 @@ struct App {
       Vec3 fwd = rotate(head.orientation, {0, 0, -1});
       room.camera.yaw = std::atan2(fwd.x, -fwd.z);  // so a new panel goes where you look
       room.camera.pitch = std::asin(std::clamp(fwd.y, -1.0f, 1.0f));
-      room.camera.pos = {head.position.x, 0, head.position.z};
+      room.camera.pos = {head.position.x, rig.pos.y, head.position.z};
       for (int i = 0; i < 2; ++i) vr_hand(i, f.hands[i], f.dt);
       vr_move(f);
       std::vector<HWND> keep;  // windows a hand is on or holds stay lined up; the rest go home
@@ -967,18 +1056,45 @@ struct App {
   // --- the frame ---
   void frame() {
     if (vr) return vr_frame();
+    if (headless) {  // only agents' requests and their pictures
+      agents_frame();
+      if (now_ms() > quit_at) running = false;
+      Sleep(15);
+      return;
+    }
     double t_now = now_ms();
     float dt = last_frame_ms > 0 ? float(std::min(100.0, t_now - last_frame_ms) / 1000.0) : 0.0f;
     last_frame_ms = t_now;
     if (walk_to) {  // gliding to a spot on the floor
       Vec3 d = *walk_to - room.camera.pos;
-      if (length(d) < 0.01f) {
-        room.camera.pos = *walk_to;
+      d.y = 0;
+      float left = length(d);
+      if (left < 0.02f) {
         walk_to.reset();
       } else {
-        room.camera.pos = room.camera.pos + d * std::min(1.0f, dt * 5.0f);
+        // As a walk (along the floor, round nothing: a wall stops it), quick at first, slowing as it arrives.
+        float go = std::min(left, std::max(0.4f, left * 5.0f) * dt);
+        Vec3 before = room.camera.pos;
+        float yaw = room.camera.yaw;
+        room.camera.yaw = std::atan2(d.x, -d.z);
+        walk_by(go, 0, true);
+        room.camera.yaw = yaw;
+        if (length(room.camera.pos - before) < go * 0.25f) walk_to.reset();  // something in the way
       }
-      touch();
+    }
+    // The keys, while the room has them (click empty space): WASD or the arrows walk; left and right, or Q and
+    // E, turn; Shift hurries.
+    if (visible && GetForegroundWindow() == hwnd) {
+      auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+      float ahead = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
+      float side = float(key('D')) - float(key('A'));
+      float turn = float(key(VK_RIGHT) || key('E')) - float(key(VK_LEFT) || key('Q'));
+      float speed = key(VK_SHIFT) ? 4.5f : 1.8f;
+      if (ahead != 0 || side != 0) walk_by(ahead * speed * dt, side * speed * dt);
+      if (turn != 0) {
+        room.camera.yaw += turn * 1.9f * dt;
+        touch();
+      }
     }
     update_windows();
     agents_frame();
@@ -1006,6 +1122,11 @@ struct App {
       Sleep(16);
     }
     if (dirty && now_ms() - dirty_at > 800) save();
+  }
+
+  void take_keys() {  // a click on the room's empty space: the keyboard comes to it, for walking
+    if (GetForegroundWindow() != hwnd) SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
   }
 };
 
@@ -1057,8 +1178,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   logf("--- FullImmersion starting");
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  for (int i = 1; i < argc; ++i)
-    if (std::wstring_view(argv[i]) == L"--vr") app.vr = true;
+  for (int i = 1; i < argc; ++i) {
+    std::wstring_view a = argv[i];
+    if (a == L"--vr") app.vr = true;
+    // --headless [seconds]: the room unseen, for agents' pictures only; no hotkeys, no windows captured,
+    // nothing saved, and it quits by itself (after 120 s unless told).
+    else if (a == L"--headless") {
+      app.headless = true;
+      double secs = 120;
+      if (i + 1 < argc && std::iswdigit(argv[i + 1][0])) secs = _wtof(argv[++i]);
+      app.quit_at = now_ms() + secs * 1000;
+    } else if (a == L"--spawn" && i + 4 < argc) {
+      app.spawn_at = std::array<float, 4>{float(_wtof(argv[i + 1])), float(_wtof(argv[i + 2])),
+                                          float(_wtof(argv[i + 3])), float(_wtof(argv[i + 4]))};
+      i += 4;
+    }
+  }
+  if (app.vr) app.headless = false;
   LocalFree(argv);
 
   // The headset first: it says which GPU everything has to be on.
@@ -1139,15 +1275,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.asset_dir = find_assets();
   if (app.asset_dir.empty()) logf("no assets\\city8 folder found by the exe: the scene's textures are grey");
   app.apply_scene(app.floor_here());
-  app.keep_in_room(app.room.camera.pos);
-  reattach(app.room.panels, app.open_windows());
+  if (app.collider.empty()) app.keep_in_room(app.room.camera.pos);
+  if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
+  else reattach(app.room.panels, app.open_windows());
   app.open_door(dir);
+  if (app.headless) logf("headless: agents' pictures only, quitting in %.0f s", (app.quit_at - now_ms()) / 1000);
+  else {
 
   if (!RegisterHotKey(app.hwnd, kHotkeyToggle, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F'))
     logf("Ctrl+Alt+F is taken by another program");
   if (!RegisterHotKey(app.hwnd, kHotkeyQuit, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'Q'))
     logf("Ctrl+Alt+Q is taken by another program");
   ShowWindow(app.hwnd, app.vr ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+  }
   logf("room on %ldx%ld at %ld,%ld", r.right - r.left, r.bottom - r.top, r.left, r.top);
 
   MSG msg;

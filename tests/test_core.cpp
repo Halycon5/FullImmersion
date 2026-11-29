@@ -3,6 +3,8 @@
 #include "core/agents.h"
 #include "core/room.h"
 #include "core/scene.h"
+#include "core/map.h"
+#include <cstring>
 #include <cstdio>
 #include <cmath>
 
@@ -323,6 +325,65 @@ static void test_rig() {
   CHECK(h && near(h->t, 2.0f));
 }
 
+static std::string fisc_of(const Scene& s) {
+  std::string b = "FISC";
+  auto put = [&](const void* p, size_t n) { b.append(static_cast<const char*>(p), n); };
+  uint32_t head[4] = {1, uint32_t(s.vertices.size()), uint32_t(s.indices.size()), uint32_t(s.batches.size())};
+  put(head, sizeof head);
+  put(s.vertices.data(), s.vertices.size() * sizeof(SceneVertex));
+  put(s.indices.data(), s.indices.size() * 4);
+  for (auto& bt : s.batches) {
+    uint16_t len = uint16_t(bt.texture.size());
+    put(&bt.first, 4), put(&bt.count, 4), put(&len, 2), put(bt.texture.data(), len);
+  }
+  return b;
+}
+
+static void test_map() {
+  // A floor 10 m square at y 0, a wall across it at x = 2, a 0.3 m step up beyond z = 3.
+  Scene src;
+  src.quad("concretefloor005a", {-5, 0, -5}, {10, 0, 0}, {0, 0, 10});
+  src.quad("brickwall040c", {2, 3, -5}, {0, 0, 10}, {0, -3, 0});
+  src.quad("woodfloor001a", {-5, 0.3f, 3}, {7, 0, 0}, {0, 0, 2});
+  src.quad("toolsnodraw", {-5, 5, -5}, {10, 0, 0}, {0, 0, 10});
+  std::string bytes = fisc_of(src);
+  Scene s;
+  std::string err;
+  CHECK(read_fisc(bytes, s, err) && s.vertices.size() == 16 && s.batches.size() == 4);
+  CHECK(!read_fisc(bytes.substr(0, 40), s, err));
+  CHECK(read_fisc(bytes, s, err));
+  CHECK(s.batches[1].texture == "brickwall040c");
+
+  std::set<std::string> have{"woodfloor001a"};
+  CHECK(look_of("toolsnodraw", have).skip);
+  CHECK(look_of("woodfloor001a", have).texture == "map/woodfloor001a.png");
+  CHECK(look_of("glasswindow070c", have).shade == Shade::Add);
+  CHECK(look_of("citadel_metalwall077a", have).texture == "citadel_metaldoor_co.png");
+  CHECK(look_of("console-rations", {"console-rations"}).shade == Shade::Glow);
+  dress_map(s, have);
+  CHECK(s.batches.size() == 3);
+
+  Collider c;
+  c.build(s);
+  float y = -9;
+  CHECK(c.ground(0, 0, 1, 5, y) && near(y, 0));
+  CHECK(c.ground(0, 4, 1, 5, y) && near(y, 0.3f));  // the step's top, the highest floor under you
+  CHECK(c.blocked({1, 1, 0}, {3, 1, 0}, 0.25f));
+  CHECK(!c.blocked({-1, 1, 0}, {1, 1, 0}, 0.25f));
+  Vec3 f = c.walk({1.5f, 0, 0}, 1.0f, 0.2f);  // into the wall: slides along it
+  CHECK(f.x < 2 && near(f.z, 0.2f));
+  f = c.walk({0, 0, 2.8f}, 0, 0.4f);  // up the step
+  CHECK(near(f.y, 0.3f) && near(f.z, 3.2f));
+  f = c.walk({0, 0, 4.9f}, 0, 0.5f);  // off the edge of the world: stays put
+  CHECK(near(f.z, 4.9f));
+
+  place_map(s, {0, 0, 0}, kPi / 2, -1.2f);  // facing +x becomes facing ahead
+  CHECK(near(s.floor_y, -1.2f) && !s.lights.empty() && s.fog_density > 0);
+  Collider c2;
+  c2.build(s);
+  CHECK(c2.blocked({0, 0, 0}, {0, 0, -3}, 0.25f));  // the wall that was at x = 2 is now ahead
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -338,6 +399,7 @@ int main() {
   test_agents_presence_notes_and_refusals();
   test_city8_apartment();
   test_rig();
+  test_map();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

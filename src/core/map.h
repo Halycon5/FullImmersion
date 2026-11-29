@@ -1,0 +1,59 @@
+// RP_City8 itself: the world's geometry, converted from its FBX parts by tools/fbx_to_fisc.py into a .fisc
+// (kept out of git with its textures, in assets/city8/map). Here: reading it, choosing how each of its
+// materials looks from the textures we have, and standing and walking in it (a floor under you, walls that stop
+// you). No platform, no GPU.
+#pragma once
+#include "core/scene.h"
+#include <set>
+#include <string>
+#include <vector>
+
+namespace fi {
+
+// A .fisc: "FISC", u32 version (1), u32 vertices, u32 indices, u32 batches; the vertices (SceneVertex); the
+// indices (u32); each batch: u32 first, u32 count, u16 name length, the name (the material's texture, lower
+// case, no extension). Batches come in as Lit, untextured: give them looks with dress_map().
+bool read_fisc(const std::string& bytes, Scene& out, std::string& err);
+
+struct MaterialLook {
+  bool skip = false;      // not drawn (tool textures, fog volumes)
+  std::string texture;    // a file under the scene's asset folder
+  Shade shade = Shade::Lit;
+  float tint[3] = {1, 1, 1};
+  float strength = 1;
+};
+// How a material looks: its own texture if we have it (`have`: the names in assets/city8/map, lower case,
+// no extension), or a stand-in of its kind (metal, brick, concrete, wood, glass...) tinted to suit.
+MaterialLook look_of(const std::string& material, const std::set<std::string>& have);
+void dress_map(Scene& s, const std::set<std::string>& have);  // looks for every batch; skipped ones dropped
+
+// The floor and walls, for walking. Built once from the scene's triangles.
+class Collider {
+ public:
+  void build(const Scene& s);
+  bool empty() const { return tris_.empty(); }
+  // The highest floor at (x, z) no higher than `top`. False if there's none within `depth` below it.
+  bool ground(float x, float z, float top, float depth, float& y) const;
+  // True if a wall is between `a` and `b` (a line at one height), with `radius` to spare.
+  bool blocked(Vec3 a, Vec3 b, float radius) const;
+  // Walk from `feet` by (dx, dz): sliding along walls, up steps of `step` at most, never off an edge higher
+  // than `drop`. Returns where your feet end up.
+  Vec3 walk(Vec3 feet, float dx, float dz, float step = 0.45f, float drop = 1.5f, float radius = 0.25f) const;
+
+ private:
+  struct Tri {
+    Vec3 a, b, c, n;
+  };
+  std::vector<Tri> tris_;
+  float x0_ = 0, z0_ = 0, cell_ = 2;
+  int nx_ = 0, nz_ = 0;
+  std::vector<std::vector<uint32_t>> grid_;
+  void cells(float xa, float za, float xb, float zb, std::vector<uint32_t>& out) const;
+};
+
+// The City 8 map placed round your desk: `spawn` (the map's own coordinates, on a floor) goes to under your
+// eyes, the floor `floor_y` below them; facing `spawn_yaw` (radians) becomes facing ahead. Lights, haze and
+// the night sky's light are set for it.
+void place_map(Scene& s, Vec3 spawn, float spawn_yaw, float floor_y);
+
+}  // namespace fi

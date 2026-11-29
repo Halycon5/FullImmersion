@@ -62,7 +62,11 @@ float4 ps_world(VO i) : SV_Target {
 
 // The surroundings: textured triangles, lit by a few point lights, or shining by themselves.
 cbuffer SceneCB : register(b2) {
-  float4 s_ambient;      // rgb, w how many lights
+  float4 s_ambient;      // rgb from above, w how many lights
+  float4 s_ground;       // rgb from below, w the haze's density per metre
+  float4 s_sun_dir;      // xyz toward the moon
+  float4 s_sun;          // rgb
+  float4 s_fog;          // rgb: the haze
   float4 s_lpos[8];      // xyz, w the radius it fades out by
   float4 s_lrgb[8];
   float4 s_tint;         // rgb, w strength (glow and add)
@@ -77,11 +81,16 @@ Texture2D stex : register(t1); SamplerState swrap : register(s1);
 float4 ps_scene(SVO i) : SV_Target {
   float4 t = stex.Sample(swrap, i.uv);
   float3 c = t.rgb * s_tint.rgb;
-  if (s_mode.x > 1.5) return float4(c * t.a * s_tint.w, 0);          // added on: black is nothing
-  if (s_mode.x > 0.5) { clip(t.a - 0.02); return float4(c * s_tint.w * t.a, t.a); }  // premultiplied
+  float haze = 1 - exp(-s_ground.w * length(i.wp - eye.xyz));
+  if (s_mode.x > 1.5) return float4(c * t.a * s_tint.w * (1 - haze), 0);          // added on: black is nothing
+  if (s_mode.x > 0.5) {                                                            // premultiplied
+    clip(t.a - 0.02);
+    return float4(lerp(c * s_tint.w, s_fog.rgb, haze) * t.a, t.a);
+  }
   clip(t.a - 0.5);
   float3 n = normalize(i.n);
-  float3 light = s_ambient.rgb;
+  n = dot(n, eye.xyz - i.wp) < 0 ? -n : n;  // either side of a wall is lit as the side you see
+  float3 light = lerp(s_ground.rgb, s_ambient.rgb, n.y * 0.5 + 0.5) + s_sun.rgb * saturate(dot(n, s_sun_dir.xyz));
   int count = (int)s_ambient.w;
   for (int k = 0; k < count; ++k) {
     float3 d = s_lpos[k].xyz - i.wp;
@@ -90,7 +99,7 @@ float4 ps_scene(SVO i) : SV_Target {
     float lam = saturate(dot(n, d / r) * 0.8 + 0.2);
     light += s_lrgb[k].rgb * fall * fall * lam * 1.6;
   }
-  return float4(c * light, 1);
+  return float4(lerp(c * light, s_fog.rgb, haze), 1);
 }
 
 // Six vertices: the picture (0..5); then the handle (6..11).
@@ -253,7 +262,7 @@ bool Renderer::init(HWND hwnd, ID3D11Device* device) {
   winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, cb_frame_.put()));
   bd.ByteWidth = sizeof(ItemCB);
   winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, cb_panel_.put()));
-  bd.ByteWidth = sizeof(float) * 4 * 19;
+  bd.ByteWidth = sizeof(float) * 4 * 23;
   winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, cb_scene_.put()));
 
   D3D11_SAMPLER_DESC smd{};
@@ -520,13 +529,17 @@ int Renderer::set_scene(const Scene* scene, const std::wstring& asset_dir) {
     }
   memset(scene_lights_, 0, sizeof scene_lights_);
   scene_light_count_ = int(std::min<size_t>(scene->lights.size(), 8));
-  scene_lights_[0] = scene->ambient[0], scene_lights_[1] = scene->ambient[1], scene_lights_[2] = scene->ambient[2];
-  scene_lights_[3] = float(scene_light_count_);
+  float* L = scene_lights_;
+  L[0] = scene->ambient[0], L[1] = scene->ambient[1], L[2] = scene->ambient[2], L[3] = float(scene_light_count_);
+  L[4] = scene->ground[0], L[5] = scene->ground[1], L[6] = scene->ground[2], L[7] = scene->fog_density;
+  L[8] = scene->sun_dir.x, L[9] = scene->sun_dir.y, L[10] = scene->sun_dir.z;
+  L[12] = scene->sun[0], L[13] = scene->sun[1], L[14] = scene->sun[2];
+  L[16] = scene->fog[0], L[17] = scene->fog[1], L[18] = scene->fog[2];
   for (int i = 0; i < scene_light_count_; ++i) {
     auto& l = scene->lights[i];
-    float* p = &scene_lights_[4 + i * 4];
+    float* p = &L[20 + i * 4];
     p[0] = l.pos.x, p[1] = l.pos.y, p[2] = l.pos.z, p[3] = l.radius;
-    float* c = &scene_lights_[4 + 32 + i * 4];
+    float* c = &L[20 + 32 + i * 4];
     c[0] = l.rgb[0], c[1] = l.rgb[1], c[2] = l.rgb[2];
   }
   scene_indices_ = UINT(scene->indices.size());
@@ -541,10 +554,10 @@ void Renderer::draw_scene() {
   ctx_->IASetInputLayout(scene_layout_.get());
   ctx_->VSSetShader(vs_scene_.get(), nullptr, 0);
   ctx_->PSSetShader(ps_scene_.get(), nullptr, 0);
-  float cb[4 * 19];
+  float cb[4 * 23];
   memcpy(cb, scene_lights_, sizeof scene_lights_);
   for (auto& d : scene_draws_) {
-    float* t = &cb[4 + 64];
+    float* t = &cb[20 + 64];
     t[0] = d.tint[0], t[1] = d.tint[1], t[2] = d.tint[2], t[3] = d.tint[3];
     t[4] = d.shade == Shade::Lit ? 0.f : d.shade == Shade::Glow ? 1.f : 2.f, t[5] = t[6] = t[7] = 0;
     D3D11_MAPPED_SUBRESOURCE m;
