@@ -8,6 +8,17 @@ namespace {
 Vec3 cross3(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 }  // namespace
 
+void Scene::quad_turned(const std::string& tex, Vec3 c, Vec3 au, Vec3 av, Shade shade, float strength) {
+  quad(tex, c, au, av, 1, 1, shade, strength);
+  // Corners top-left, top-right, bottom-right, bottom-left take the texture's top-right, bottom-right,
+  // bottom-left, top-left.
+  const float uv[4][2] = {{1, 0}, {1, 1}, {0, 1}, {0, 0}};
+  for (int i = 0; i < 4; ++i) {
+    auto& v = vertices[vertices.size() - 4 + i];
+    v.u = uv[i][0], v.v = uv[i][1];
+  }
+}
+
 void Scene::quad(const std::string& tex, Vec3 c, Vec3 au, Vec3 av, float ru, float rv, Shade shade, float strength) {
   // Same texture and shading as the last batch: add to it.
   if (batches.empty() || batches.back().texture != tex || batches.back().shade != shade ||
@@ -138,7 +149,8 @@ Scene make_city8_apartment(float f) {
   // --- the back wall: the door, the blue neon, notices ---
   const float bz = back - 0.01f;
   s.quad("labdoor01_open.png", {1.6f, f + 2.3f, bz}, {-1.15f, 0, 0}, {0, -2.3f, 0});  // facing ahead: u runs to -x
-  s.quad("dystopiablue.png", {-0.3f, f + 2.9f, bz - 0.01f}, {-0.9f, 0, 0}, {0, -1.8f, 0}, 1, 1, Shade::Add, 1.8f);
+  // Stored turned (the letters run down it): shown wide, as the sign is.
+  s.quad_turned("dystopiablue.png", {0.15f, f + 2.95f, bz - 0.01f}, {-1.8f, 0, 0}, {0, -0.9f, 0}, Shade::Add, 1.8f);
   s.light({-0.75f, f + 2.0f, back - 0.6f}, 0.3f, 0.5f, 1.0f, 4.5f);
   s.quad("riot.png", {-1.6f, f + 2.1f, bz}, {-1.0f, 0, 0}, {0, -1.0f, 0});
   s.quad("thefuture.png", {-2.9f, f + 2.2f, bz}, {-1.1f, 0, 0}, {0, -1.1f, 0});

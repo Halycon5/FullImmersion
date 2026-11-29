@@ -50,6 +50,9 @@ struct Scene {
   // `repeat_u/v`: how many times the texture repeats across it.
   void quad(const std::string& tex, Vec3 corner, Vec3 along_u, Vec3 along_v, float repeat_u = 1, float repeat_v = 1,
             Shade shade = Shade::Lit, float strength = 1);
+  // The same, for a texture stored a quarter turn clockwise (a wide sign kept tall): its top runs down your left.
+  void quad_turned(const std::string& tex, Vec3 corner, Vec3 along_u, Vec3 along_v, Shade shade = Shade::Lit,
+                   float strength = 1);
   // A box from `lo` to `hi`, its outsides textured (each face repeats once per `metres_per_repeat`).
   void box(const std::string& tex, Vec3 lo, Vec3 hi, float metres_per_repeat = 1, Shade shade = Shade::Lit,
            float strength = 1);
