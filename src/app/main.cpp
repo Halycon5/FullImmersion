@@ -1292,7 +1292,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   g_app = &app;
   std::wstring dir = data_dir();
   app.layout_path = dir + L"\\layout.json";
-  g_log = _wfsopen((dir + L"\\log.txt").c_str(), L"a", _SH_DENYWR);  // others may read it while we run
+  bool headless_run = false;
+  {
+    int n = 0;
+    LPWSTR* a = CommandLineToArgvW(GetCommandLineW(), &n);
+    for (int i = 1; i < n; ++i) headless_run |= std::wstring_view(a[i]) == L"--headless";
+    LocalFree(a);
+  }
+  // A headless look round beside your own copy keeps its own log, and gives your agents' door back when it ends.
+  g_log = _wfsopen((dir + (headless_run ? L"\\log_headless.txt" : L"\\log.txt")).c_str(), L"a", _SH_DENYWR);
+  std::string door_before;
+  if (headless_run) {
+    std::ifstream d(dir + L"\\agent_door.json", std::ios::binary);
+    if (d) door_before.assign((std::istreambuf_iterator<char>(d)), std::istreambuf_iterator<char>());
+  }
   logf("--- FullImmersion starting");
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -1436,6 +1449,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.save();
   app.xr.reset();
   app.captures.clear();
+  if (app.headless && !door_before.empty()) {
+    std::ofstream d(dir + L"\\agent_door.json", std::ios::binary | std::ios::trunc);
+    d << door_before;
+  }
   logf("--- FullImmersion closed");
   DestroyWindow(app.hwnd);
   if (g_log) fclose(g_log);
