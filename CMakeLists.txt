@@ -9,7 +9,7 @@ enable_testing()
 # fi_core: the room itself (panels, pointing, layouts). No platform, no GPU: builds and tests anywhere.
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
             src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp
-            src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp)
+            src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_board_tests tests/test_boards.cpp)
@@ -51,6 +51,9 @@ if(MSVC)  # (RZ's comments are UTF-8; it builds as RZ does)
   target_compile_options(fi_core PRIVATE /utf-8 /EHsc)
   target_compile_definitions(fi_rz PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
+add_executable(fi_tv_tests tests/test_tv.cpp)
+target_link_libraries(fi_tv_tests PRIVATE fi_core)
+add_test(NAME tv COMMAND fi_tv_tests)
 
 if(NOT WIN32)
   message(STATUS "Not Windows: building the core and its tests only.")
@@ -73,7 +76,8 @@ add_library(fi_common STATIC
   src/common/desktop.cpp
   src/common/capture.cpp
   src/common/input.cpp
-  src/common/capture_watch.cpp)
+  src/common/capture_watch.cpp
+  src/common/media.cpp)
 target_include_directories(fi_common PUBLIC src)
 target_link_libraries(fi_common PUBLIC fi_core d3d11 dxgi dwmapi windowsapp)
 
@@ -88,7 +92,8 @@ add_executable(FullImmersion WIN32
   src/app/live_overlay.cpp
   src/app/phone_screen.cpp
   src/app/shops_app.cpp
-  src/app/boards_view.cpp)
+  src/app/boards_view.cpp
+  src/app/tv.cpp)
 target_link_libraries(FullImmersion PRIVATE fi_core fi_common openxr_loader d3dcompiler shell32 ole32 ws2_32 bcrypt winmm
                       windowscodecs)
 

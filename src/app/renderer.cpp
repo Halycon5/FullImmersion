@@ -26,6 +26,7 @@ cbuffer Item : register(b1) {
   float4 p_up;        // panel: half height    beam: x width
   float4 p_state;     // panel: hovered, has picture, handle hovered, grabbed    beam: rgba
   float4 p_handle;    // panel: half width, gap, height, draw picture (1) or not (0)
+  float4 p_uv;        // panel: the part of its picture shown, u0 v0 u1 v1
 };
 
 struct VO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -131,7 +132,7 @@ float4 ps_panel(VO i) : SV_Target {
     float a = saturate(edge * 4) * (p_state.z > 0 || p_state.w > 0 ? 0.95 : 0.55);
     return float4(float3(0.85, 0.75, 1.0) * a, a);
   }
-  float3 col = p_state.y > 0 ? tex.Sample(smp, i.uv).rgb : float3(0.06, 0.05, 0.08);
+  float3 col = p_state.y > 0 ? tex.Sample(smp, lerp(p_uv.xy, p_uv.zw, i.uv)).rgb : float3(0.06, 0.05, 0.08);
   // A soft glow round the edge when a pointer is on it.
   float2 e = min(i.uv, 1 - i.uv);
   float border = 1 - saturate(min(e.x, e.y) * 220);
@@ -174,7 +175,7 @@ struct FrameCB {
   float eye[4], right[4], up[4], fwd[4], tans[4], opts[4];
 };
 struct ItemCB {
-  float a[4], b[4], c[4], state[4], handle[4];
+  float a[4], b[4], c[4], state[4], handle[4], uv[4];
 };
 
 winrt::com_ptr<ID3DBlob> compile(const char* entry, const char* target) {
@@ -440,7 +441,8 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
                {pu.x, pu.y, pu.z, 0},
                {pd->hovered ? 1.f : 0.f, pd->picture ? 1.f : 0.f, pd->handle_hovered ? 1.f : 0.f, pd->grabbed ? 1.f : 0.f},
                {pd->bare ? 0.f : p.handle_width() / 2, Panel::kHandleGap, Panel::kHandleHeight,
-                pd->picture_elsewhere ? 0.f : 1.f}});
+                pd->picture_elsewhere ? 0.f : 1.f},
+               {pd->uv[0], pd->uv[1], pd->uv[2], pd->uv[3]}});
     ID3D11ShaderResourceView* srv = pd->picture;
     ctx_->PSSetShaderResources(0, 1, &srv);
     ctx_->Draw(12, 0);
