@@ -432,7 +432,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   if (has_scene()) draw_scene(v.pos);
   for (int i = 0; i < kBodies; ++i)
     if (bodies_[i].shown && bodies_[i].ready) draw_body(i);
-  if (!crowd_vbs_.empty() && !crowd_members_.empty()) draw_crowd();
+  if (!crowd_vbs_.empty() && !crowd_members_.empty()) draw_crowd(v);
   ctx_->OMSetDepthStencilState(ds_test_.get(), 0);  // beams and panels: hidden behind walls, never hiding them
 
   auto put = [&](const ItemCB& ic) {
@@ -812,7 +812,7 @@ void Renderer::set_crowd(const std::vector<uint32_t>& indices, const std::vector
   }
 }
 
-void Renderer::draw_crowd() {
+void Renderer::draw_crowd(const View& v) {
   UINT stride = sizeof(SceneVertex), offset = 0;
   ctx_->IASetIndexBuffer(crowd_ib_.get(), DXGI_FORMAT_R32_UINT, 0);
   ctx_->IASetInputLayout(scene_layout_.get());
@@ -835,6 +835,9 @@ void Renderer::draw_crowd() {
   ctx_->PSSetShaderResources(1, 1, &white);
   for (auto& m : crowd_members_) {
     if (m.fade <= 0.02f) continue;
+    // Far off, or behind the eye (allowing for its size): not drawn.
+    Vec3 mid = m.feet + Vec3{0, 0.9f, 0}, to = mid - v.pos;
+    if (dot(to, to) > 70.0f * 70.0f || dot(to, v.fwd) < -1.2f) continue;
     ID3D11Buffer* vb = crowd_vbs_[size_t(std::clamp(m.frame, 0, int(crowd_vbs_.size()) - 1))].get();
     ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
     // Frames face as yaw 0; this one turns by -yaw round y (as Body places itself: qy(pi - yaw)).

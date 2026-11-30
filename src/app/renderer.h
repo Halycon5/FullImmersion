@@ -127,7 +127,7 @@ class Renderer {
     std::vector<std::pair<uint32_t, uint32_t>> ranges;
     bool shown = false, ready = false;
   } bodies_[kBodies];
-  void draw_crowd();
+  void draw_crowd(const View& v);
   std::vector<winrt::com_ptr<ID3D11Buffer>> crowd_vbs_;
   winrt::com_ptr<ID3D11Buffer> crowd_ib_, cb_crowd_;
   winrt::com_ptr<ID3D11VertexShader> vs_crowd_;
