@@ -128,7 +128,7 @@ void each_line(const std::string& text, const std::function<void(const json::Val
       json::Value v;
       std::string line = text.substr(at, end - at);
       if (json::parse(line, v) && v.kind == Kind::Object) f(v);
-      else if (partial && line.find("\"type\":\"user\"") != std::string::npos && line.find("\"isMeta\":true") == std::string::npos) {
+      else if (partial && line.find("\"type\":\"user\"") != std::string::npos && (line.find("\"isMeta\":true") == std::string::npos || line.find("<relay") != std::string::npos)) {
         size_t c = line.find("\"content\":\"");
         if (c != std::string::npos) partial(string_at(line, c + 10));
       }
@@ -231,10 +231,11 @@ std::string title_from_prompt(const std::string& raw, size_t max) {
       if (!t.empty()) return t;
     }
   }
-  if (size_t c = text.find("<cited"); c != std::string::npos) {
-    std::string t = title_from_prompt(inner(c), max);
-    if (!t.empty()) return t;
-  }
+  for (const char* tag : {"<cited", "<note"})  // the person's words a relay cites, else the note handing it over
+    if (size_t c = text.find(tag); c != std::string::npos) {
+      std::string t = title_from_prompt(inner(c), max);
+      if (!t.empty()) return t;
+    }
   // Tags out, and whole blocks that are never the ask itself.
   std::string out;
   out.reserve(text.size());
@@ -276,14 +277,15 @@ bool summarize_transcript(const std::string& head, const std::string& tail, doub
     if (session.empty()) session = v.str("sessionId");
     if (cwd.empty()) cwd = v.str("cwd");
     if (!title.empty() || v.str("type") != "user") return;
-    auto meta = v.get("isMeta");
-    if (meta && meta->b) return;
     auto side = v.get("isSidechain");
     if (side && side->b) return;
     const json::Value* msg = v.get("message");
     const json::Value* content = msg ? msg->get("content") : nullptr;
     if (has_part(content, "tool_result")) return;
     std::string raw = text_of(content);
+    // The system's own prompts don't name the work; a relay (the task handed over) does.
+    auto meta = v.get("isMeta");
+    if (meta && meta->b && raw.find("<relay") == std::string::npos) return;
     std::string t = title_from_prompt(raw);
     if (t.size() >= 3 && t[0] != '/') title = t, thread = raw.find("role=\"initiator\"") != std::string::npos;
   }, [&](const std::string& raw) {
