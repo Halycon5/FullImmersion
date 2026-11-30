@@ -37,6 +37,7 @@
 #include "app/agent_door.h"
 #include "app/boards_view.h"
 #include "app/cards.h"
+#include "app/customise.h"
 #include "app/live_overlay.h"
 #include "common/capture_watch.h"
 #include "core/live.h"
@@ -76,7 +77,8 @@ namespace {
 
 constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive = 4, kHotkeyPhone = 5;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
-               kMenuSceneNone = 5, kMenuSceneFlat = 6, kMenuTv = 7;
+               kMenuSceneNone = 5, kMenuSceneFlat = 6, kMenuTv = 7,
+               kMenuCustomise = 8;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
@@ -195,6 +197,7 @@ struct App {
   // wearing your look from RZ's settings (read again when you change it there).
   Sophont body;
   SophontLook my_look;
+  Customise customise;            // the Customise window (the menu's "Customise my look"), when open
   std::wstring look_file;         // RZ's rz-settings.txt it came from, or FullImmersion's own look.txt
   FILETIME look_written{};
   double look_checked = 0;
@@ -840,6 +843,7 @@ struct App {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)pinm, L"Pin a window");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuDesk, L"Back to my desk");
+    AppendMenuW(m, MF_STRING, kMenuCustomise, L"Customise my look...");
     HMENU around = CreatePopupMenu();
     AppendMenuW(around, MF_STRING | (room.scene == "city8" ? MF_CHECKED : 0), kMenuSceneCity, L"City 8 (RP_City8)");
     AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
@@ -872,6 +876,7 @@ struct App {
     else if (cmd == kMenuLiveOn) set_live_mode(LiveMode::On);
     else if (cmd == kMenuLiveOff) set_live_mode(LiveMode::Off);
     else if (cmd == kMenuDesk) back_to_desk();
+    else if (cmd == kMenuCustomise) open_customise();
     else if (shops && cmd >= kMenuShopHere && cmd - kMenuShopHere < shops->shops().size()) {
       // A couple of metres ahead of you, facing you.
       Vec3 feet = room.camera.pos;
@@ -1659,8 +1664,10 @@ struct App {
     }
     return L"";
   }
-  // Your look as RZ last saved it (the newest of its builds' settings), or FullImmersion's own.
-  std::wstring find_look_file(const std::wstring& rz) const {
+  // Everyone's looks: yours (milk.txt) and each AI's (<name>.txt), in RZ's settings' words.
+  static std::wstring looks_dir() { return data_dir() + L"\\looks"; }
+  // RZ's newest saved settings (your look there), if any: where yours starts from the first time.
+  std::wstring rz_settings(const std::wstring& rz) const {
     std::wstring best;
     FILETIME newest{};
     for (const wchar_t* sub : {L"\\out\\build\\release", L"\\out\\build\\debug", L"\\build\\Release", L"\\build\\Debug", L""}) {
@@ -1669,7 +1676,16 @@ struct App {
       if (rz.empty() || !GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a)) continue;
       if (best.empty() || CompareFileTime(&a.ftLastWriteTime, &newest) > 0) best = p, newest = a.ftLastWriteTime;
     }
-    return best.empty() ? data_dir() + L"\\look.txt" : best;
+    return best;
+  }
+  // An RZ avatar's folder (its own, or RZ's local\avatars, where your own avatars live).
+  static std::string avatar_dir(const std::wstring& rz, const std::string& model) {
+    std::string dir = narrow(rz) + "\\avatars\\" + model + "\\";
+    std::string local = narrow(rz) + "\\local\\avatars\\" + model + "\\";
+    if (GetFileAttributesA((dir + "avatar.txt").c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesA((local + "avatar.txt").c_str()) != INVALID_FILE_ATTRIBUTES)
+      return local;
+    return dir;
   }
   FILETIME written(const std::wstring& p) const {
     WIN32_FILE_ATTRIBUTE_DATA a{};
@@ -1683,15 +1699,19 @@ struct App {
       logf("body: RZ Engine's folder not found (set FI_RZ_ROOT, or put its path in %%APPDATA%%\\FullImmersion\\rz_root.txt)");
       return;
     }
-    look_file = find_look_file(rz);
+    // Yours is the RZ core (Milk, 2026-11-30: "i wanted RZCore. with all the hairs and whatnot"), kept in
+    // looks\milk.txt; the first time, your RZ look if it's the core's, else one rolled.
+    CreateDirectoryW(looks_dir().c_str(), nullptr);
+    look_file = looks_dir() + L"\\milk.txt";
     my_look = SophontLook{};
-    bool have = read_rz_look(narrow(look_file), &my_look);
-    my_look.avatar_dir = narrow(rz) + "\\avatars\\" + my_look.model + "\\";
-    // RZ keeps your own avatars (not shipped with it) under local\avatars.
-    std::string local = narrow(rz) + "\\local\\avatars\\" + my_look.model + "\\";
-    if (GetFileAttributesA((my_look.avatar_dir + "avatar.txt").c_str()) == INVALID_FILE_ATTRIBUTES &&
-        GetFileAttributesA((local + "avatar.txt").c_str()) != INVALID_FILE_ATTRIBUTES)
-      my_look.avatar_dir = local;
+    bool have = read_rz_look(narrow(look_file), &my_look) && !my_look.choices.empty();
+    if (!have && GetFileAttributesW(look_file.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      SophontLook rz_look;
+      std::wstring rs = rz_settings(rz);
+      if (!rs.empty() && read_rz_look(narrow(rs), &rz_look) && rz_look.model == "rzcore") my_look = rz_look;
+    }
+    if (my_look.model.empty()) my_look.model = "rzcore";
+    my_look.avatar_dir = avatar_dir(rz, my_look.model);
     double t0 = now_ms();
     std::string err;
     Sophont s;
@@ -1717,7 +1737,37 @@ struct App {
     logf("body: %s, %zu choices from %s; %zu vertices, %zu triangles; read in %.0f ms", my_look.model.c_str(),
          my_look.choices.size(), narrow(look_file).c_str(), body.vertex_count(), body.indices().size() / 3, now_ms() - t0);
   }
-  // Your look changed in RZ (its file saved again): worn again. Every two seconds.
+  // The Customise window, pinned in the room where you are (or brought forward).
+  void open_customise() {
+    if (!body.loaded()) {
+      logf("customise: no body to customise");
+      return;
+    }
+    bool was_open = customise.hwnd() != nullptr;
+    HWND w = customise.open(looks_dir(), L"milk", body.choices(), [this](const std::wstring& who) { look_saved(who); });
+    if (!w || was_open || headless) return;
+    pin({(uint64_t)(uintptr_t)w, "FullImmersion.exe", "Customise your look"});
+  }
+  // A look saved in the Customise window: yours worn now; an AI's rolled if it has nothing yet.
+  void look_saved(const std::wstring& who) {
+    if (who == L"milk") {
+      load_body();
+    } else {
+      std::wstring rz = rz_root();
+      SophontLook l;
+      std::string file = narrow(looks_dir() + L"\\" + who + L".txt");
+      read_rz_look(file, &l);
+      if (l.choices.empty() && !rz.empty()) {
+        l.avatar_dir = avatar_dir(rz, l.model.empty() ? "rzcore" : l.model);
+        Sophont s;
+        std::string err;
+        if (s.load(l, err, uint32_t(GetTickCount64()))) write_rz_look(file, l);
+      }
+      logf("customise: %s's look saved", narrow(who).c_str());
+    }
+    customise.refresh();
+  }
+  // Your look's file saved again (the Customise window, or by hand): worn again. Every two seconds.
   void watch_look() {
     if (look_file.empty() || now_ms() - look_checked < 2000) return;
     look_checked = now_ms();
