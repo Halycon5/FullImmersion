@@ -45,6 +45,7 @@
 #include "app/phone_screen.h"
 #include "app/renderer.h"
 #include "app/shops_app.h"
+#include "app/live_edit.h"
 #include "app/tv.h"
 #include "app/xr.h"
 #include "core/map.h"
@@ -129,9 +130,7 @@ bool on_title_bar(HWND w, float u, float v) {
 // nearest first (a worktree inside the repo finds its own and the repo's). Only those that exist.
 std::vector<std::wstring> find_local_boards() {
   std::vector<std::wstring> out;
-  wchar_t buf[MAX_PATH];
-  GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  std::wstring d = buf;
+  std::wstring d = swap::home_exe();  // the build's exe, not the copy that runs
   for (int up = 0; up < 6; ++up) {
     auto cut = d.find_last_of(L"\\/");
     if (cut == std::wstring::npos) break;
@@ -144,9 +143,7 @@ std::vector<std::wstring> find_local_boards() {
 
 // The scene's textures: assets\city8 beside the exe or in a folder above it (the repo, when built in it).
 std::wstring find_assets() {
-  wchar_t buf[MAX_PATH];
-  GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  std::wstring d = buf;
+  std::wstring d = swap::home_exe();
   for (int up = 0; up < 6; ++up) {
     auto cut = d.find_last_of(L"\\/");
     if (cut == std::wstring::npos) break;
@@ -165,6 +162,9 @@ struct App {
   Room room;
   std::map<uint64_t, std::unique_ptr<WindowCapture>> captures;
   std::wstring layout_path;
+  std::string layout_written;   // layout.json as last read or written by us: a change to it is someone else's
+  bool layout_waiting = false;  // changed while a screen was held
+  FileWatch files;              // the room's files, read again when they change (live editing)
   bool dirty = false;
   double dirty_at = 0, last_reattach = 0;
   bool visible = true, running = true;
@@ -358,15 +358,52 @@ struct App {
     if (!f) return;
     std::stringstream ss;
     ss << f.rdbuf();
-    if (room.from_json(ss.str())) logf("layout loaded: %zu panels", room.panels.size());
+    layout_written = ss.str();
+    if (room.from_json(layout_written)) logf("layout loaded: %zu panels", room.panels.size());
     else logf("layout unreadable: starting empty");
+  }
+  // layout.json changed by someone else (you, in an editor; an agent): its screens and scene taken, where you
+  // stand kept. Not while a screen is in a hand: that waits for the next look.
+  void layout_changed() {
+    std::ifstream f(layout_path, std::ios::binary);
+    if (!f) return;
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (text == layout_written) return;  // our own save
+    bool held = drag_panel >= 0 || drag_movable >= 0 ||
+                std::any_of(std::begin(hands), std::end(hands), [](auto& h) { return h.grabbed >= 0; });
+    if (held) {
+      layout_waiting = true;
+      return;
+    }
+    layout_waiting = false;
+    Room r;
+    if (!r.from_json(text)) {
+      logf("layout.json changed but can't be read: kept what's up");
+      layout_written = text;
+      return;
+    }
+    layout_written = text;
+    room.panels = std::move(r.panels);
+    std::string scene_was = room.scene;
+    room.scene = r.scene;
+    std::set<uint64_t> keep;
+    for (auto& p : room.panels) keep.insert(p.window);
+    for (auto it = captures.begin(); it != captures.end();)
+      it = keep.count(it->first) ? std::next(it) : captures.erase(it);
+    for (auto& a : desk.agents) a.looking_at = -1;
+    for (auto& h : hands) h.grabbed = -1, h.hit.reset();
+    pass->close();
+    reattach(room.panels, open_windows());
+    if (room.scene != scene_was) scene_floor = 1e9f, apply_scene(floor_here());
+    logf("live: layout.json changed; %zu screens", room.panels.size());
   }
   void save() {
     if (headless) return;  // a look round for an agent changes nothing of yours
     std::wstring tmp = layout_path + L".tmp";
+    layout_written = room.to_json();
     {
       std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-      f << room.to_json();
+      f << layout_written;
     }
     MoveFileExW(tmp.c_str(), layout_path.c_str(), MOVEFILE_REPLACE_EXISTING);
     dirty = false;
@@ -1701,6 +1738,8 @@ struct App {
     last_frame_ms = t_now;
     move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, dt, !third_person, room.camera.pos);
     watch_look();
+    files.poll(now_ms());
+    if (layout_waiting) layout_changed();
     if (walk_to) {  // gliding to a spot on the floor
       Vec3 d = *walk_to - room.camera.pos;
       d.y = 0;
@@ -1897,6 +1936,25 @@ struct App {
       return;
     }
     if (!npcs.load(m, renderer)) logf("NPC body: nothing to pose");
+  }
+  // Live editing: the files the room is made from, read again when they change (shops, boards and your look
+  // watch their own). The map and its textures: the scene built again; the steps; the NPCs' body; layout.json.
+  void watch_files() {
+    files.add(layout_path, [this] { layout_changed(); });
+    if (asset_dir.empty()) return;
+    std::wstring root = asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
+    auto rebuild = [this] {
+      logf("live: the scene's files changed; building it again");
+      scene_floor = 1e9f;
+      apply_scene(floor_here());
+    };
+    files.add(asset_dir + L"\\map\\*", rebuild);
+    files.add(asset_dir + L"\\*.png", rebuild);
+    files.add(root + L"\\sounds\\steps\\*.wav", [this] {
+      for (auto& k : steps_of) k.clear();
+      load_steps();
+    });
+    files.add(root + L"\\body\\body.fibody", [this] { load_crowd(); });
   }
   void load_steps() {
     std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
@@ -2105,6 +2163,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+  if (swap::start_copy()) return 0;  // it runs from a copy, so the build's exe can be rebuilt (live editing)
+  swap::wait_for_previous();         // the run this one replaces, after a rebuild
   make_dpi_aware();
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
   App app;
@@ -2232,7 +2292,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"FullImmersion (headset)", WS_OVERLAPPEDWINDOW, r.left, r.top,
                                r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
   else
-    app.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, wc.lpszClassName, L"FullImmersion", WS_POPUP,
+    // A tool window: Chromium (Discord, Chrome, Edge, VS Code) stops painting a window it thinks is covered, and
+    // it counts every opaque window over it but tool windows. Without this, a mirrored Discord only moved when the
+    // cursor's hole let it up for a moment. (The room was never on the taskbar or in Alt+Tab: it's no-activate.)
+    app.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"FullImmersion", WS_POPUP,
                                r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
   if (!app.hwnd) return 1;
 
@@ -2265,6 +2328,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.load_body();
   app.load_steps();
   app.load_crowd();
+  if (!app.headless) app.watch_files();
   if (app.collider.empty()) app.keep_in_room(app.room.camera.pos);
   if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
   else reattach(app.room.panels, app.open_windows());
@@ -2284,6 +2348,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (!app.vr && !RegisterHotKey(app.hwnd, kHotkeyLook, MOD_NOREPEAT, VK_SUBTRACT))
     logf("Num- is taken by another program");
   ShowWindow(app.hwnd, app.vr ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+  Handover h;
+  if (swap::take_handover(dir, &h)) {  // a new build, carrying on where the last one was
+    app.room.camera.pos = h.pos;
+    app.room.camera.yaw = h.yaw, app.room.camera.pitch = h.pitch;
+    app.third_person = h.third_person, app.follow = h.follow;
+    if (!h.visible) app.toggle();
+    logf("live: a new build took over, at %.1f %.1f %.1f", h.pos.x, h.pos.y, h.pos.z);
+  }
+  if (swap::is_copy()) logf("live: running from a copy; rebuilding %s swaps the new one in", narrow(swap::home_exe()).c_str());
   }
   logf("room on %ldx%ld at %ld,%ld", r.right - r.left, r.bottom - r.top, r.left, r.top);
 
@@ -2300,6 +2373,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     } catch (winrt::hresult_error const& e) {
       logf("frame failed: 0x%08X %s", (unsigned)e.code().value, narrow(e.message()).c_str());
       Sleep(100);
+    }
+    // FullImmersion rebuilt: the new one started, handed where you are, and this one closes. Never mid-click.
+    bool pressing = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000;
+    if (!app.headless && !pressing && app.drag_panel < 0 && app.drag_movable < 0 && swap::rebuilt(now_ms())) {
+      Handover h;
+      h.pos = app.room.camera.pos;
+      h.yaw = app.room.camera.yaw, h.pitch = app.room.camera.pitch;
+      h.third_person = app.third_person, h.follow = app.follow, h.visible = app.visible;
+      if (swap::hand_over(h, dir)) {
+        logf("live: FullImmersion was rebuilt; the new one takes over");
+        app.running = false;
+      }
     }
   }
   for (auto& h : app.hands) {  // never leave a real button held down

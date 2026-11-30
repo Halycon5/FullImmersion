@@ -9,6 +9,7 @@
 #include "core/phone.h"
 #include "core/crowd.h"
 #include "core/tasks.h"
+#include "core/hot.h"
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -833,6 +834,34 @@ static void test_body_busy() {
   CHECK(b.update(p) == 0);
 }
 
+// Live editing: a change is acted on once it has settled, once; a build hands over where you were.
+static void test_hot() {
+  Settling s;
+  CHECK(!s.look("a"));   // the first look only learns
+  CHECK(!s.look("a"));   // nothing changed
+  CHECK(!s.look("b"));   // changed, still being written
+  CHECK(!s.look("c"));   // and again
+  CHECK(s.look("c"));    // settled: act
+  CHECK(!s.look("c"));   // once
+  CHECK(!s.look("a"));   // back to how it was: a change too
+  CHECK(s.look("a"));
+
+  Handover h;
+  h.pos = {-137.5f, -49.7f, 12.25f};
+  h.yaw = 1.25f, h.pitch = -0.2f, h.third_person = true, h.follow = 4.5f, h.visible = false;
+  Handover back;
+  CHECK(Handover::from_text(h.to_text(), &back));
+  CHECK(near(back.pos.x, -137.5f) && near(back.pos.y, -49.7f) && near(back.pos.z, 12.25f));
+  CHECK(near(back.yaw, 1.25f) && near(back.pitch, -0.2f) && back.third_person && near(back.follow, 4.5f) &&
+        !back.visible);
+  CHECK(!Handover::from_text("", &back));
+  CHECK(!Handover::from_text("fi-handover 2\n0 0 0 0 0 0 2 1\n", &back));
+  CHECK(!Handover::from_text("fi-handover 1\n0 0 0\n", &back));
+
+  auto a = own_args({L"--vr", L"--shadow-of", L"E:\\x.exe", L"--after", L"123", L"--third-person"});
+  CHECK(a.size() == 2 && a[0] == L"--vr" && a[1] == L"--third-person");
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -861,6 +890,7 @@ int main() {
   test_task_board();
   test_crowd();
   test_body_busy();
+  test_hot();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

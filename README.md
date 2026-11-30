@@ -77,6 +77,13 @@ against a wall, a table or a ceiling it lies flat on it. Let go and it stays the
 `tv.txt`, boards in the boards folder's `places.json`, shops in `shops.json`). Right-click empty space, **Tidy my
 screens round me**, puts every window panel in neat rows ahead of you.
 
+**Live editing**: no restart for a change. FullImmersion runs from a copy of itself (in
+`%LOCALAPPDATA%\FullImmersion\run`), so the exe you started can be rebuilt while you're in the room; once the new
+one is written, it starts by itself, where you stood (third person, zoom and the room hidden or shown, too), and the
+old one closes. Files are read again a second after they're saved: `layout.json` (its screens and scene; where you
+stand is kept), the city's map and textures, the footsteps, the NPCs' body, `shops.json`, the boards and your RZ
+look. `--no-live` (or `FI_NO_LIVE` set) runs it in place as before.
+
 **Shops** (any mode): signs standing round the city, each a menu board of programs, folders, links and scripts.
 Point at a line and click (or pull the trigger): it opens, and the window it opens comes up as a panel in front
 of you. The list is yours, in `%APPDATA%\FullImmersion\shops.json`, written with a starter set the first time
