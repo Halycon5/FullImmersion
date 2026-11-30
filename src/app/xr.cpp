@@ -445,7 +445,8 @@ void Xr::end(const XrFrame& f, const std::vector<PanelDraw>& room, const std::ve
       q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
       q.subImage.swapchain = c.handle;
       q.subImage.imageRect = {{0, 0}, {(int32_t)c.w, (int32_t)c.h}};
-      q.pose = to_xr(m->frame_rig.to_local({quat_axis_angle({0, 1, 0}, -p->panel->yaw), p->panel->centre()}));
+      q.pose = to_xr(m->frame_rig.to_local(
+          {quat_axis_angle({0, 1, 0}, -p->panel->yaw) * quat_axis_angle({1, 0, 0}, -p->panel->pitch), p->panel->centre()}));
       q.size = {p->panel->width, p->panel->panel_height()};
       quads.push_back(q);
     }

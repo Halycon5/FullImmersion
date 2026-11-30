@@ -20,16 +20,20 @@ struct Panel {
   float distance = 1.4f;  // metres from you
   float width = 1.0f;     // metres
   float aspect = 9.0f / 16.0f;  // height / width, from the window's size
+  float pitch = 0;  // radians its top leans away from you: 0 upright, pi/2 lying face up (a table), -pi/2 face down
   Vec3 anchor;  // the spot it faces (eye height): yaw, height and distance are round this
 
   // Round another spot, staying exactly where it is: facing `a` from now on only as it moves.
   void anchor_at(Vec3 a);
-  // Its middle at `centre`, its picture facing `out` (flattened: panels stand upright). Height and distance
+  // Its middle at `centre`, its picture facing `out` (any way: a wall, a table, a ceiling). Facing straight up or
+  // down, its bottom edge is towards `toward` (a flat direction: from where you are to it). Height and distance
   // from its anchor are kept; the anchor moves.
-  void set_pose(Vec3 centre, Vec3 out);
+  void set_pose(Vec3 centre, Vec3 out, Vec3 toward = {0, 0, -1});
 
   Vec3 forward() const;  // from you towards the panel, flat
   Vec3 right() const;
+  Vec3 up() const;   // along the picture, bottom to top (tilted with pitch)
+  Vec3 out() const;  // the way the picture faces
   Vec3 centre() const;
   float panel_height() const { return width * aspect; }
 

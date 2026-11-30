@@ -596,9 +596,11 @@ struct App {
     Room::place_on_ray(ray, p.anchor, p.distance, yaw, h);
     p.yaw = yaw + drag_dyaw;
     p.height = h + drag_dh;
+    p.pitch = 0;  // held, it stands up again; laid on something, it lies as that does
     lay(i, ray.origin);
   }
-  // A carried panel pushed against a wall lies flat on it; brought up to another panel's edge, it snaps to it.
+  // A carried panel pushed against a wall, a table or a ceiling lies flat on it; brought up to another panel's
+  // edge, it snaps to it.
   void lay(int i, Vec3 eye) {
     Panel& p = room.panels[i];
     if (!collider.empty()) {
@@ -608,7 +610,7 @@ struct App {
         Vec3 past = eye + d * ((len + 0.08f) / len);  // a little beyond it: pressed against
         float along;
         Vec3 n;
-        if (collider.wall_on(eye, past, along, n)) p.set_pose(eye + (past - eye) * along + n * 0.012f, n);
+        if (collider.wall_on(eye, past, along, n, true)) p.set_pose(eye + (past - eye) * along + n * 0.012f, n, d);
       }
     }
     snap_to_panels(room.panels, i);
@@ -910,6 +912,7 @@ struct App {
       Room::place_on_ray(ray, p.anchor, p.distance, yaw, height);
       p.yaw = yaw + h.grab_dyaw;
       p.height = height + h.grab_dh;
+      p.pitch = 0;
       lay(h.grabbed, ray.origin);
       h.hit = room.pick(ray);
       touch();
@@ -1058,7 +1061,7 @@ struct App {
       beams.push_back(b);
       if (hit && !hit->handle) {
         const Panel& p = room.panels[hit->panel];
-        dots.push_back({b.to - p.forward() * 0.002f, p.yaw});
+        dots.push_back({b.to + p.out() * 0.002f, p.yaw});
       }
     }
 

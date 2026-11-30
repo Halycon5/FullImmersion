@@ -6,6 +6,8 @@ namespace fi {
 
 Vec3 Panel::forward() const { return {std::sin(yaw), 0, -std::cos(yaw)}; }
 Vec3 Panel::right() const { return {std::cos(yaw), 0, std::sin(yaw)}; }
+Vec3 Panel::up() const { return Vec3{0, std::cos(pitch), 0} + forward() * std::sin(pitch); }
+Vec3 Panel::out() const { return forward() * -std::cos(pitch) + Vec3{0, std::sin(pitch), 0}; }
 Vec3 Panel::centre() const { return anchor + forward() * distance + Vec3{0, height, 0}; }
 
 void Panel::anchor_at(Vec3 a) {
@@ -18,11 +20,19 @@ void Panel::anchor_at(Vec3 a) {
   height = d.y;
 }
 
-void Panel::set_pose(Vec3 c, Vec3 out) {
-  Vec3 f{-out.x, 0, -out.z};
-  if (length(f) < 1e-4f) return;
-  f = normalize(f);
+void Panel::set_pose(Vec3 c, Vec3 o, Vec3 toward) {
+  o = normalize(o);
+  Vec3 f{-o.x, 0, -o.z};
+  if (length(f) > 0.02f) {
+    f = normalize(f);
+  } else {  // straight up or down: its top away from you
+    f = Vec3{toward.x, 0, toward.z};
+    if (length(f) < 1e-4f) f = forward();
+    f = normalize(f);
+    if (o.y < 0) f = f * -1.0f;  // face down, overhead: its top towards you, so it reads the right way up
+  }
   yaw = std::atan2(f.x, -f.z);
+  pitch = std::asin(std::clamp(o.y, -1.0f, 1.0f));
   anchor = c - forward() * distance - Vec3{0, height, 0};
 }
 
@@ -59,30 +69,30 @@ bool Camera::project(Vec3 p, float w, float h, float& px, float& py) const {
 }
 
 Vec3 point_on(const Panel& p, float u, float v) {
-  return p.centre() + p.right() * ((u - 0.5f) * p.width) + Vec3{0, (0.5f - v) * p.panel_height(), 0};
+  return p.centre() + p.right() * ((u - 0.5f) * p.width) + p.up() * ((0.5f - v) * p.panel_height());
 }
 
 Vec3 handle_point(const Panel& p) {
-  return p.centre() + Vec3{0, -p.panel_height() / 2 - Panel::kHandleGap - Panel::kHandleHeight / 2, 0};
+  return p.centre() + p.up() * (-p.panel_height() / 2 - Panel::kHandleGap - Panel::kHandleHeight / 2);
 }
 
 std::optional<Hit> Room::pick(const Ray& ray) const {
   std::optional<Hit> best;
   for (int i = 0; i < (int)panels.size(); ++i) {
     const Panel& p = panels[i];
-    Vec3 n = p.forward() * -1.0f;  // the panel faces you
+    Vec3 n = p.out();
     float denom = dot(ray.dir, n);
     if (denom >= -1e-6f) continue;  // edge on, or from behind
     float t = dot(p.centre() - ray.origin, n) / denom;
     if (t <= 0) continue;
     Vec3 local = ray.origin + ray.dir * t - p.centre();
-    float x = dot(local, p.right());
+    float x = dot(local, p.right()), y = dot(local, p.up());
     float u = x / p.width + 0.5f;
-    float v = 0.5f - local.y / p.panel_height();
+    float v = 0.5f - y / p.panel_height();
     Hit h{i, false, u, v, t};
     if (u < 0 || u > 1 || v < 0 || v > 1) {
       float top = -p.panel_height() / 2 - Panel::kHandleGap;
-      bool on_handle = std::fabs(x) <= p.handle_width() / 2 && local.y <= top && local.y >= top - Panel::kHandleHeight;
+      bool on_handle = std::fabs(x) <= p.handle_width() / 2 && y <= top && y >= top - Panel::kHandleHeight;
       if (!on_handle) continue;
       h = Hit{i, true, 0, 0, t};
     }
@@ -139,7 +149,7 @@ std::string Room::to_json() const {
     o += i ? ",\n    " : "\n    ";
     o += "{\"exe\": " + quote(p.exe) + ", \"title\": " + quote(p.title) + ", \"yaw\": " + number(p.yaw) +
          ", \"height\": " + number(p.height) + ", \"distance\": " + number(p.distance) +
-         ", \"width\": " + number(p.width) + ", \"aspect\": " + number(p.aspect) +
+         ", \"width\": " + number(p.width) + ", \"aspect\": " + number(p.aspect) + ", \"pitch\": " + number(p.pitch) +
          ", \"at\": [" + number(p.anchor.x) + ", " + number(p.anchor.y) + ", " + number(p.anchor.z) + "]}";
   }
   o += panels.empty() ? "]\n}\n" : "\n  ]\n}\n";
@@ -168,6 +178,7 @@ bool Room::from_json(const std::string& text) {
       p.distance = std::clamp((float)e.num("distance", p.distance), 0.3f, 20.0f);
       p.width = std::clamp((float)e.num("width", p.width), 0.1f, 20.0f);
       p.aspect = std::clamp((float)e.num("aspect", p.aspect), 0.05f, 20.0f);
+      p.pitch = std::clamp((float)e.num("pitch", 0), -1.5708f, 1.5708f);
       if (auto at = e.get("at"); at && at->kind == json::Value::Kind::Array && at->a.size() == 3)
         p.anchor = {(float)at->a[0].n, (float)at->a[1].n, (float)at->a[2].n};
       if (!p.exe.empty()) r.panels.push_back(std::move(p));
@@ -182,7 +193,7 @@ bool snap_to_panels(std::vector<Panel>& panels, int i, float reach) {
   const float gap = 0.006f;  // a hair apart: edges that touch, never overlap
   float best = reach;
   bool found = false;
-  Vec3 to, out;
+  Vec3 to, out, toward;
   float pw = p.width / 2, ph = p.panel_height() / 2;
   // The nearest of `options` to `x`, if within reach; else x.
   auto align = [&](float x, std::initializer_list<float> options) {
@@ -194,10 +205,10 @@ bool snap_to_panels(std::vector<Panel>& panels, int i, float reach) {
   for (int k = 0; k < (int)panels.size(); ++k) {
     if (k == i) continue;
     const Panel& q = panels[k];
-    if (dot(p.forward(), q.forward()) < 0.96f) continue;  // not facing the same way
+    if (dot(p.out(), q.out()) < 0.96f) continue;  // not facing the same way
     Vec3 rel = p.centre() - q.centre();
-    if (std::fabs(dot(rel, q.forward())) > 0.3f) continue;  // not in the same plane, near enough
-    float x = dot(rel, q.right()), y = rel.y;
+    if (std::fabs(dot(rel, q.out())) > 0.3f) continue;  // not in the same plane, near enough
+    float x = dot(rel, q.right()), y = dot(rel, q.up());
     float qw = q.width / 2, qh = q.panel_height() / 2;
     float side = qw + pw + gap, stack = qh + ph + gap;
     float nx = x, ny = y, d = best;
@@ -217,10 +228,11 @@ bool snap_to_panels(std::vector<Panel>& panels, int i, float reach) {
     if (!hit) continue;
     best = d;
     found = true;
-    to = q.centre() + q.right() * nx + Vec3{0, ny, 0};
-    out = q.forward() * -1.0f;
+    to = q.centre() + q.right() * nx + q.up() * ny;
+    out = q.out();
+    toward = q.forward();
   }
-  if (found) panels[i].set_pose(to, out);
+  if (found) panels[i].set_pose(to, out, toward);
   return found;
 }
 

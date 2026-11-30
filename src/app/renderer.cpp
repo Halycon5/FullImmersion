@@ -432,11 +432,10 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   ctx_->PSSetShader(ps_panel_.get(), nullptr, 0);
   for (auto* pd : order) {
     const Panel& p = *pd->panel;
-    Vec3 c = p.centre(), pr = p.right() * (p.width / 2);
-    float hh = p.panel_height() / 2;
+    Vec3 c = p.centre(), pr = p.right() * (p.width / 2), pu = p.up() * (p.panel_height() / 2);
     put(ItemCB{{c.x, c.y, c.z, 0},
                {pr.x, pr.y, pr.z, 0},
-               {0, hh, 0, 0},
+               {pu.x, pu.y, pu.z, 0},
                {pd->hovered ? 1.f : 0.f, pd->picture ? 1.f : 0.f, pd->handle_hovered ? 1.f : 0.f, pd->grabbed ? 1.f : 0.f},
                {pd->bare ? 0.f : p.handle_width() / 2, Panel::kHandleGap, Panel::kHandleHeight,
                 pd->picture_elsewhere ? 0.f : 1.f}});

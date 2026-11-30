@@ -154,6 +154,25 @@ static void test_snap() {
   CHECK(!snap_to_panels(ps, 1));
   ps[1].set_pose({1.05f, 0, -1.4f}, {1, 0, 0});
   CHECK(!snap_to_panels(ps, 1));
+  // On a table: face up, its top away from you, picked from above, snapping to another on the table.
+  std::vector<Panel> t(2);
+  t[0].set_pose({0, -0.5f, -1}, {0, 1, 0}, {0, 0, -1});
+  CHECK(near(t[0].pitch, kPi / 2) && dot(t[0].up(), {0, 0, -1}) > 0.999f && dot(t[0].out(), {0, 1, 0}) > 0.999f);
+  Room tr;
+  tr.panels = {t[0]};
+  auto th = tr.pick({{0, 0.5f, -1}, {0, -1, 0}});
+  CHECK(th && near(th->u, 0.5f) && near(th->v, 0.5f));
+  th = tr.pick({{0.3f, 0.5f, -1.1f}, {0, -1, 0}});  // right of the middle, nearer its top
+  CHECK(th && th->u > 0.75f && th->v < 0.5f);
+  t[1].set_pose({1.04f, -0.5f, -1.02f}, {0, 1, 0}, {0, 0, -1});
+  CHECK(snap_to_panels(t, 1) && std::fabs(t[1].centre().x - 1.006f) < 1e-3f && std::fabs(t[1].centre().z + 1) < 1e-3f);
+  // Overhead, face down: its top beyond your head.
+  t[1].set_pose({0, 2, -0.2f}, {0, -1, 0}, {0, 0, -1});
+  CHECK(near(t[1].pitch, -kPi / 2) && dot(t[1].up(), {0, 0, -1}) > 0.999f);
+  // Saved and loaded, still lying down.
+  tr.panels[0].exe = "x.exe";
+  Room tb;
+  CHECK(tb.from_json(tr.to_json()) && near(tb.panels[0].pitch, kPi / 2) && length(tb.panels[0].centre() - t[0].centre()) < 1e-3f);
   // set_pose keeps where it's put and which way it faces.
   ps[1].set_pose({2, 1, 3}, {-1, 0, 0});
   CHECK(length(ps[1].centre() - Vec3{2, 1, 3}) < 1e-4f && dot(ps[1].forward(), {1, 0, 0}) > 0.999f);
@@ -504,6 +523,8 @@ static void test_map() {
   Vec3 wn;
   CHECK(c.wall_on({0, 1, 0}, {4, 1, 0}, along, wn) && near(along, 0.5f) && near(wn.x, -1));
   CHECK(!c.wall_on({0, 1, 0}, {1.5f, 1, 0}, along, wn));
+  CHECK(!c.wall_on({0, 1, 0}, {0, -1, 0}, along, wn));  // the floor isn't a wall...
+  CHECK(c.wall_on({0, 1, 0}, {0, -1, 0}, along, wn, true) && near(along, 0.5f) && near(wn.y, 1));  // ... but it's a surface
 
   place_map(s, {0, 0, 0}, kPi / 2, -1.2f);  // facing +x becomes facing ahead
   CHECK(near(s.floor_y, -1.2f) && !s.lights.empty() && s.fog_density > 0);
