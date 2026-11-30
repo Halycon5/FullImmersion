@@ -1551,6 +1551,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (d) door_before.assign((std::istreambuf_iterator<char>(d)), std::istreambuf_iterator<char>());
   }
   logf("--- FullImmersion starting");
+  {  // --capture-check: what Windows says about screen capture, into the log, and quit (nothing is shown)
+    int n = 0;
+    LPWSTR* a = CommandLineToArgvW(GetCommandLineW(), &n);
+    bool check = false;
+    for (int i = 1; i < n; ++i) check |= std::wstring_view(a[i]) == L"--capture-check";
+    LocalFree(a);
+    if (check) {
+      CaptureWatch w;
+      for (const CaptureUse& u : w.read_all())
+        logf("capture record: %s started %llu stopped %llu%s", u.key.c_str(), (unsigned long long)u.started,
+             (unsigned long long)u.stopped,
+             u.capturing() ? " (capturing)" : u.stopped < u.started && !u.running ? " (never stopped, not running)" : "");
+      std::string who;
+      for (auto& n2 : w.poll(now_ms())) who += (who.empty() ? "" : ", ") + n2;
+      logf("capturing now: %s", who.empty() ? "nobody" : who.c_str());
+      logf("--- FullImmersion closed");
+      if (g_log) fclose(g_log);
+      return 0;
+    }
+  }
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   for (int i = 1; i < argc; ++i) {
