@@ -54,7 +54,7 @@ class Npcs {
   // Workspots. `kind`: a kind of work, "any" or "entrance". The point where a ray meets the walkable floor.
   bool floor_hit(const Ray& ray, Vec3& at) const;
   void add_workspot(const std::string& kind, Vec3 at, float radius, Vec3 milk_feet);
-  bool remove_workspot(Vec3 near, Vec3 milk_feet);  // Milk's nearest one within 4 m
+  bool remove_workspot(Vec3 where, Vec3 milk_feet);  // Milk's nearest one within 4 m
   bool showing_spots() const { return show_spots_; }
   void show_spots(bool on) { show_spots_ = on; }
   bool ready() const { return nav_ready_; }

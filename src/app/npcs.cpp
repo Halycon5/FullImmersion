@@ -270,12 +270,12 @@ void Npcs::add_workspot(const std::string& kind, Vec3 at, float radius, Vec3 mil
   if (log) log(("npcs: a workspot for " + kind + " made").c_str());
 }
 
-bool Npcs::remove_workspot(Vec3 near, Vec3 milk) {
+bool Npcs::remove_workspot(Vec3 where, Vec3 milk) {
   int best = -1;
   float bd = 4.0f;
   for (int i = 0; i < (int)crowd_.spots.size(); ++i) {
     const Spot& s = crowd_.spots[i];
-    float d = std::hypot(s.at.x - near.x, s.at.z - near.z);
+    float d = std::hypot(s.at.x - where.x, s.at.z - where.z);
     if (s.mine && d < bd) bd = d, best = i;
   }
   if (best < 0) return false;
