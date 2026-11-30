@@ -274,6 +274,8 @@ bool Renderer::init(HWND hwnd, ID3D11Device* device) {
   winrt::check_hresult(device_->CreateSamplerState(&smd, sampler_.put()));
   smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;  // walls repeat their textures
   winrt::check_hresult(device_->CreateSamplerState(&smd, wrap_.put()));
+  smd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+  winrt::check_hresult(device_->CreateSamplerState(&smd, point_wrap_.put()));
 
   D3D11_BLEND_DESC bl{};
   bl.RenderTarget[0].BlendEnable = TRUE;
@@ -706,6 +708,22 @@ void Renderer::set_body(int slot, const std::vector<uint32_t>* indices, const st
     auto rank = [](Shade s) { return s == Shade::Lit ? 0 : s == Shade::Glow ? 1 : 2; };
     return rank(a.shade) < rank(b.shade);
   });
+  d.patterns.resize(d.ranges.size());
+  for (size_t i = 0; i < d.ranges.size(); ++i) {
+    const BodyRange& r = d.ranges[i];
+    if (r.pattern_size <= 0 || r.pattern.size() != size_t(r.pattern_size) * r.pattern_size * 4) continue;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = UINT(r.pattern_size);
+    td.MipLevels = 1, td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA px{r.pattern.data(), UINT(r.pattern_size * 4)};
+    winrt::com_ptr<ID3D11Texture2D> tex;
+    winrt::check_hresult(device_->CreateTexture2D(&td, &px, tex.put()));
+    winrt::check_hresult(device_->CreateShaderResourceView(tex.get(), nullptr, d.patterns[i].put()));
+  }
   if (!indices || indices->empty() || !vertices) return;
   D3D11_BUFFER_DESC bd{};
   bd.Usage = D3D11_USAGE_IMMUTABLE;
@@ -750,8 +768,12 @@ void Renderer::draw_body(int slot) {
   }
   bool miss = false;
   ID3D11ShaderResourceView* white = texture(L"", "white", miss);
-  ctx_->PSSetShaderResources(1, 1, &white);
-  for (const BodyRange& r : d.ranges) {
+  ID3D11SamplerState* point = point_wrap_.get();
+  ctx_->PSSetSamplers(1, 1, &point);
+  for (size_t i = 0; i < d.ranges.size(); ++i) {
+    const BodyRange& r = d.ranges[i];
+    ID3D11ShaderResourceView* srv = d.patterns[i] ? d.patterns[i].get() : white;
+    ctx_->PSSetShaderResources(1, 1, &srv);
     float* t = &cb[20 + 64];
     t[0] = r.rgb[0], t[1] = r.rgb[1], t[2] = r.rgb[2], t[3] = r.strength;
     t[4] = r.shade == Shade::Lit ? 0.f : r.shade == Shade::Glow ? 1.f : 2.f, t[5] = t[6] = t[7] = 0;
@@ -775,6 +797,8 @@ void Renderer::draw_body(int slot) {
   ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
   ID3D11ShaderResourceView* none = nullptr;
   ctx_->PSSetShaderResources(1, 1, &none);
+  ID3D11SamplerState* wrap = wrap_.get();
+  ctx_->PSSetSamplers(1, 1, &wrap);
   ctx_->IASetInputLayout(nullptr);
   ID3D11Buffer* nb = nullptr;
   ctx_->IASetVertexBuffers(0, 1, &nb, &stride, &offset);

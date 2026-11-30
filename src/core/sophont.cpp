@@ -6,6 +6,7 @@
 #include "rz/asset/avatar_cuts.h"
 #include "rz/asset/avatar_load.h"
 #include "rz/asset/model.h"
+#include "rz/asset/proc_texture.h"
 #include "rz/core/jobs.h"
 #include "rz/core/math.h"
 #include "rz/game/body_pose.h"
@@ -95,6 +96,7 @@ struct Sophont::Impl {
   bool posed = false;
   // what's drawn: the model's vertices it uses (`used`: theirs, in order), the triangles by batch
   std::vector<uint32_t> used, indices;
+  std::vector<std::array<float, 2>> uv;  // each used vertex's (a patterned triangle's: its pattern's, not the model's)
   std::vector<SophontBatch> batches;
   std::vector<SceneVertex> out;
   bool skinned = false;
@@ -125,6 +127,22 @@ std::map<std::string, rz::Vec3> read_palette(const std::string& avatar_dir) {
     break;
   }
   return named;
+}
+
+// RZ's textures folder (the recipes a look's patterns are baked from), beside its avatars folder; "" if there's none.
+std::string textures_dir(const std::string& avatar_dir) {
+  for (const char* up : {"../../textures/", "../textures/"})
+    if (std::ifstream(avatar_dir + up + "palette.txt")) return avatar_dir + up;
+  return "";
+}
+
+// Where a point at rest falls on its pattern (metres across the triangle by its nearest axis: RZ's proc_uv, in
+// shaders/proc_texture.glsl), `n` the triangle's normal at rest. Returns the axis too, 0 x, 1 y, 2 z.
+int pattern_uv(const rz::Vec3& p, const rz::Vec3& n, float out[2]) {
+  const float ax = std::fabs(n.x), ay = std::fabs(n.y), az = std::fabs(n.z);
+  if (ay >= ax && ay >= az) return out[0] = p.x, out[1] = p.z, 1;
+  if (ax >= az) return out[0] = p.z, out[1] = -p.y, 0;
+  return out[0] = p.x, out[1] = -p.y, 2;
 }
 
 bool is_eyes(const std::string& name) {
@@ -198,6 +216,28 @@ bool Sophont::load(SophontLook& look, std::string& err, uint32_t seed) {
     for (int k = 0; k < 4; ++k) colour[i][k] = m.materials[i].color[k];
   for (const rz::AvatarTint& t : rz::avatar_colours(m, d->pack, rules, d->picks, named))
     if (t.material >= 0 && t.material < (int)colour.size()) colour[t.material] = {t.rgb.x, t.rgb.y, t.rgb.z, colour[t.material][3]};
+  // What the look's patterns lay on its materials, each texture baked once: over the material's colour (the texture's
+  // base divided out, as RZ's TexWear tints it), or painted on in its own.
+  std::map<int, rz::AvatarWear> wears;
+  for (const rz::AvatarWear& w : rz::avatar_wears(m, d->pack, rules, d->picks)) wears[w.material] = w;
+  struct Baked {
+    rz::TextureRecipe recipe;
+    std::vector<uint8_t> rgba;
+  };
+  std::map<std::string, Baked> baked;
+  const std::string tex_dir = textures_dir(look.avatar_dir);
+  rz::TexturePalette tex_palette;
+  if (!wears.empty() && !tex_dir.empty()) rz::read_texture_palette(tex_dir + "palette.txt", &tex_palette, nullptr);
+  const auto bake = [&](const std::string& name) -> const Baked* {
+    auto it = baked.find(name);
+    if (it == baked.end()) {
+      Baked b;
+      if (!tex_dir.empty() && rz::read_texture_recipe(tex_dir + name + ".txt", &b.recipe, nullptr, &tex_palette))
+        b.rgba = rz::bake_texture(b.recipe);  // (none: it's worn plain)
+      it = baked.emplace(name, std::move(b)).first;
+    }
+    return it->second.rgba.empty() ? nullptr : &it->second;
+  };
   const float eye[3] = {((look.eye_colour >> 16) & 255) / 255.f, ((look.eye_colour >> 8) & 255) / 255.f,
                         (look.eye_colour & 255) / 255.f};
 
@@ -217,19 +257,53 @@ bool Sophont::load(SophontLook& look, std::string& err, uint32_t seed) {
     auto& v = by[Key{kind, mat}];
     v.insert(v.end(), m.indices.begin() + part.first_index, m.indices.begin() + part.first_index + part.index_count);
   }
-  std::unordered_map<uint32_t, uint32_t> remap;
+  // (a vertex is shared by the triangles it's in, but a patterned one's uv depends on its triangle's axis: one for
+  // each axis it's laid along, so a vertex is kept by which it is and which axis, 3 none)
+  std::unordered_map<uint64_t, uint32_t> remap;
   for (auto& [key, tris] : by) {
     SophontBatch b;
+    const auto worn = wears.find(key.material);
+    const Baked* pattern = key.kind == 0 && worn != wears.end() ? bake(worn->second.texture) : nullptr;
+    rz::TexWear tw;
+    if (pattern) tw = rz::texture_wear(pattern->recipe, 0, worn->second.scale, !worn->second.paint);
     b.first = (uint32_t)d->indices.size();
-    for (uint32_t i : tris) {
-      auto [it, fresh] = remap.try_emplace(i, (uint32_t)d->used.size());
-      if (fresh) d->used.push_back(i);
-      d->indices.push_back(it->second);
+    for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+      float uv[3][2];
+      int axis = 3;
+      if (pattern) {
+        rz::Vec3 p[3];
+        for (int c = 0; c < 3; ++c) {
+          const float* at = m.vertices[tris[t + c]].pos;
+          p[c] = rz::Vec3{at[0], at[1], at[2]} * d->mpu;
+        }
+        const rz::Vec3 n = rz::cross(p[1] - p[0], p[2] - p[0]);
+        for (int c = 0; c < 3; ++c) {
+          axis = pattern_uv(p[c], n, uv[c]);
+          uv[c][0] *= tw.per_metre, uv[c][1] *= tw.per_metre;
+        }
+      }
+      for (int c = 0; c < 3; ++c) {
+        const uint32_t i = tris[t + c];
+        auto [it, fresh] = remap.try_emplace(uint64_t(i) << 2 | uint64_t(axis), (uint32_t)d->used.size());
+        if (fresh) {
+          d->used.push_back(i);
+          d->uv.push_back(pattern ? std::array<float, 2>{uv[c][0], uv[c][1]}
+                                  : std::array<float, 2>{m.vertices[i].uv[0], m.vertices[i].uv[1]});
+        }
+        d->indices.push_back(it->second);
+      }
     }
-    b.count = (uint32_t)tris.size();
+    b.count = (uint32_t)d->indices.size() - b.first;
     if (key.material >= 0 && key.material < (int)colour.size()) {
       for (int k = 0; k < 4; ++k) b.rgba[k] = colour[key.material][k];
       b.material = m.materials[key.material].name;
+    }
+    if (pattern) {
+      b.texture = worn->second.texture;
+      b.pattern = pattern->rgba;
+      b.pattern_size = pattern->recipe.size;
+      const float tint[3] = {tw.tint.x, tw.tint.y, tw.tint.z};  // (1 over its base: its base comes out as the colour)
+      for (int k = 0; k < 3; ++k) b.rgba[k] = tw.own_colour ? b.rgba[k] * tint[k] : 1.0f;
     }
     if (key.kind == 1) b.glow = true, b.rgba[0] = eye[0], b.rgba[1] = eye[1], b.rgba[2] = eye[2], b.rgba[3] = 1;
     if (key.kind == 2) b.rgba[3] = std::min(b.rgba[3], 0.35f);
@@ -350,7 +424,7 @@ const std::vector<SceneVertex>& Sophont::vertices() {
       const float l = std::sqrt(nx * nx + ny * ny + nz * nz);
       if (l > 1e-12f) nx /= l, ny /= l, nz /= l;
       o.nx = nx, o.ny = ny, o.nz = nz;
-      o.u = v.uv[0], o.v = v.uv[1];
+      o.u = d.uv[i][0], o.v = d.uv[i][1];
     }
   });
   d.skinned = true;
