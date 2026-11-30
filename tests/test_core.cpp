@@ -8,6 +8,7 @@
 #include "core/live.h"
 #include "core/phone.h"
 #include "core/crowd.h"
+#include "core/nav.h"
 #include "core/tasks.h"
 #include <cstring>
 #include <cstdio>
@@ -754,47 +755,125 @@ static void test_crowd() {
   CHECK(c.npcs.size() == 3 && c.npcs[0].claude);  // Claude, then the tasks
   int ia = c.find("a"), iw = c.find("w");
   // The first time, they're already at their places, at work.
-  CHECK(ia > 0 && std::hypot(c.npcs[ia].feet.x - 10, c.npcs[ia].feet.z) < 1.3f && c.npcs[ia].mode == Npc::Mode::Working);
-  CHECK(iw > 0 && std::hypot(c.npcs[iw].feet.x + 10, c.npcs[iw].feet.z) < 1.3f);
+  CHECK(ia > 0 && std::hypot(c.npcs[ia].feet.x - 10, c.npcs[ia].feet.z) < 1.6f && c.npcs[ia].mode == Npc::Mode::Working);
+  CHECK(iw > 0 && std::hypot(c.npcs[iw].feet.x + 10, c.npcs[iw].feet.z) < 1.6f);
   CHECK(c.npcs[0].task.title == "2 tasks underway");
-  // A newcomer starts beside Milk and walks to its place.
+  // A newcomer comes in by the entrance (none made: 6 m behind Milk), fading in, and walks to its place.
   TaskInfo b = a;
   b.id = "b", b.name = "B", b.seen_ms = 3;
   c.sync({a, w, b}, milk);
   int ib = c.find("b");
-  CHECK(ib > 0 && length(c.npcs[ib].feet) < 1.5f && c.npcs[ib].mode == Npc::Mode::Going && c.npcs[ib].slot == 1);
-  for (int i = 0; i < 200; ++i) c.step(0.05f, milk, nullptr);
+  Vec3 door = c.entrance(milk);
+  CHECK(ib > 0 && length(c.npcs[ib].feet - door) < 1.5f && c.npcs[ib].mode == Npc::Mode::Going && c.npcs[ib].fade < 0.5f);
+  for (int i = 0; i < 300; ++i) c.step(0.05f, milk);
   ib = c.find("b");
   CHECK(std::hypot(c.npcs[ib].feet.x - 10, c.npcs[ib].feet.z) < 1.6f && c.npcs[ib].mode != Npc::Mode::Going);
-  CHECK(c.npcs[ib].busy > 0.5f || c.npcs[ib].speed > 0);
+  CHECK(c.npcs[ib].fade > 0.9f);
   // Waiting on Milk: it comes over.
   a.state = "waiting";
   c.sync({a, w, b}, milk);
-  for (int i = 0; i < 300; ++i) c.step(0.05f, milk, nullptr);
+  for (int i = 0; i < 300; ++i) c.step(0.05f, milk);
   ia = c.find("a");
   CHECK(ia > 0 && length(c.npcs[ia].feet - milk) < 2.0f && c.npcs[ia].mode == Npc::Mode::Coming);
-  // Claude goes round them.
-  CHECK(c.npcs[0].visiting > 0);
+  CHECK(c.npcs[0].visiting > 0);  // Claude goes round them
   // Picking: a ray at its chest.
   Vec3 chest = c.npcs[ia].feet + Vec3{0, 1.2f, 0};
   Ray r{{chest.x, chest.y, chest.z + 5}, {0, 0, -1}};
   float t;
   int hit = c.pick(r, t);
   CHECK(hit >= 0 && (c.npcs[hit].task.id == "a" || length(c.npcs[hit].feet - c.npcs[ia].feet) < 0.8f));
-  // Gone: it walks off and fades, then it's dropped.
+  // Missing from the feed a moment: it stays (no popping in and out).
   c.sync({w, b}, milk);
+  for (int i = 0; i < 100; ++i) c.step(0.05f, milk);
+  ia = c.find("a");
+  CHECK(ia > 0 && c.npcs[ia].mode != Npc::Mode::Leaving);
+  c.sync({a, w, b}, milk);
+  CHECK(c.npcs[c.find("a")].missing < 0);
+  // Done: it walks out by the entrance and fades, then it's dropped.
+  a.state = "done";
+  c.sync({a, w, b}, milk);
   ia = c.find("a");
   CHECK(ia > 0 && c.npcs[ia].mode == Npc::Mode::Leaving);
-  for (int i = 0; i < 120; ++i) c.step(0.05f, milk, nullptr);
+  for (int i = 0; i < 600; ++i) c.step(0.05f, milk);
   CHECK(c.find("a") < 0 && c.find("b") > 0);
-  // A wall in the way: it gets there anyway.
-  TaskInfo s = w;
-  s.id = "s", s.seen_ms = 9;
-  c.sync({w, b, s}, milk);
-  auto wall = [](Vec3 f, float, float) { return f; };
-  for (int i = 0; i < 60; ++i) c.step(0.05f, milk, wall);
-  int is = c.find("s");
-  CHECK(is > 0 && std::hypot(c.npcs[is].feet.x + 10, c.npcs[is].feet.z) < 2.5f);
+  // Gone from the feed for good: home after kMissingS.
+  c.sync({w}, milk);
+  for (int i = 0; i < int(Crowd::kMissingS / 0.05f) + 400; ++i) c.step(0.05f, milk);
+  CHECK(c.find("b") < 0 && c.find("w") > 0);
+}
+
+// A 20 x 20 m floor with a wall across it (x = 0, z from -6 to 10), so from one side to the other goes round its end.
+static NavGrid walled_floor() {
+  NavGrid g;
+  auto ground = [](float x, float z, float top, float depth, float& y) {
+    if (std::fabs(x) > 10 || std::fabs(z) > 10 || top < 0 || top - depth > 0) return false;
+    y = 0;
+    return true;
+  };
+  auto blocked = [](Vec3 a, Vec3 b, float r) {
+    // Does a..b (flat) come within r of the wall segment x=0, z in [-6, 10]?
+    for (int k = 0; k <= 20; ++k) {
+      float f = k / 20.0f;
+      float x = a.x + (b.x - a.x) * f, z = a.z + (b.z - a.z) * f;
+      float dz = z < -6 ? -6 - z : z > 10 ? z - 10 : 0;
+      if (std::hypot(x, dz) < r) return true;
+    }
+    return false;
+  };
+  g.build({-5, 0, 0}, 12, 0.5f, ground, blocked);
+  return g;
+}
+
+static void test_nav() {
+  NavGrid g = walled_floor();
+  CHECK(!g.empty() && g.walkable({-5, 0, 0}) && g.walkable({5, 0, 0}) && !g.walkable({0, 0, 0}));
+  CHECK(!g.line_clear({-5, 0, 0}, {5, 0, 0}) && g.line_clear({-5, 0, -8}, {5, 0, -8}));
+  auto p = g.path({-5, 0, 0}, {5, 0, 0});
+  CHECK(p.size() >= 2 && length(p.back() - Vec3{5, 0, 0}) < 0.6f);
+  // It goes round the wall's end (z < -6), every leg clear.
+  bool round = false, clear = true;
+  Vec3 at{-5, 0, 0};
+  for (auto& q : p) {
+    round |= q.z < -6;
+    clear &= g.line_clear(at, q);
+    at = q;
+  }
+  CHECK(round && clear);
+  Vec3 n;
+  CHECK(g.nearest({0, 0, 3}, n) && std::fabs(n.x) > 0.2f && g.walkable(n));  // off the wall
+  CHECK(!g.nearest({40, 0, 40}, n));
+  Vec3 hit;
+  CHECK(g.ray_hit({{-5, 1.6f, 0}, normalize(Vec3{0, -1, -1})}, hit) && std::fabs(hit.z + 1.6f) < 0.4f && std::fabs(hit.y) < 0.01f);
+  Vec3 far;
+  CHECK(g.spot_away({-5, 0, 0}, 8, far) && g.walkable(far) && std::hypot(far.x + 5, far.z) > 5);
+  NavGrid f;
+  f.build_flat(-3, 3, -3, 3, 1.0f, 0.5f);
+  CHECK(f.walkable({2, 1, 2}) && std::fabs(f.height(0, 0, 9) - 1) < 1e-4f && f.path({-2, 1, -2}, {2, 1, 2}).size() == 1);
+
+  // NPCs on it: one goes from the entrance to its workspot round the wall, never through it.
+  Crowd c;
+  c.set_nav(&g);
+  c.spots = {{"code", {5, 0, 0}, "the terminals", 1.0f, true}, {"entrance", {-5, 0, 0}, "the way in", 1.5f, true},
+             {"chat", {5, 0, 5}, "the plaza", 1.5f, false}};
+  CHECK(c.spots_for("code") == std::vector<int>{0});
+  CHECK(c.spots_for("music") == std::vector<int>{0});  // none of hers for music: all of hers (not the made-up one, not the entrance)
+  TaskInfo first;
+  first.id = "first", first.kind = "chat", first.seen_ms = 1;
+  c.sync({first}, {-5, 0, 0});
+  TaskInfo t;
+  t.id = "t", t.kind = "code", t.seen_ms = 2;
+  c.sync({first, t}, {-5, 0, 0});
+  int it = c.find("t");
+  CHECK(it > 0 && std::hypot(c.npcs[it].feet.x + 5, c.npcs[it].feet.z) < 2.0f);
+  bool through = false;
+  for (int i = 0; i < 600; ++i) {
+    Vec3 before = c.npcs[c.find("t")].feet;
+    c.step(0.05f, {-5, 0, 0});
+    Vec3 after = c.npcs[c.find("t")].feet;
+    through |= (before.x < -0.1f) != (after.x < -0.1f) && after.z > -6.2f;  // crossed x = 0 where the wall is
+  }
+  it = c.find("t");
+  CHECK(!through && std::hypot(c.npcs[it].feet.x - 5, c.npcs[it].feet.z) < 1.3f);
 }
 
 static void test_body_busy() {
@@ -832,6 +911,7 @@ int main() {
   test_transcript_summary();
   test_task_board();
   test_crowd();
+  test_nav();
   test_body_busy();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;

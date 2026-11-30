@@ -125,12 +125,19 @@ bool Npcs::load(const BodyModel& model, Renderer& renderer) {
   return loaded_;
 }
 
-// --- where they work ---
+// --- where they can walk, and where they work ---
 
-void Npcs::place_spots(const Scene& scene, const std::function<bool(float, float, float, float&)>& ground,
-                       float desk_floor_y) {
+Npcs::~Npcs() {
+  if (builder_.joinable()) builder_.join();
+}
+
+void Npcs::set_map(const Scene& scene, const Collider& collider, float desk_floor_y) {
   desk_floor_ = desk_floor_y;
-  // Lit signs near the desk, on the same level, with a floor under them: the city's own landmarks.
+  if (builder_.joinable()) builder_.join();  // a build for the last map: let it finish, then drop it
+  built_ = false;
+  nav_ready_ = false;
+  // Lit signs near the desk, on its level, with a floor under them: the city's own landmarks.
+  sign_spots_.clear();
   struct Cand {
     Vec3 at;
     float d;
@@ -138,106 +145,179 @@ void Npcs::place_spots(const Scene& scene, const std::function<bool(float, float
   std::vector<Cand> cands;
   for (auto& l : scene.lights) {
     float y;
-    if (!ground(l.pos.x, l.pos.z, l.pos.y + 0.3f, y)) continue;
+    if (collider.empty() || !collider.ground(l.pos.x, l.pos.z, l.pos.y + 0.3f, 8, y)) continue;
     if (std::fabs(y - desk_floor_y) > 3.5f) continue;
     float d = std::hypot(l.pos.x, l.pos.z);
     if (d < 5 || d > 40) continue;
     cands.push_back({{l.pos.x, y, l.pos.z}, d});
   }
   std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
-  // The nearest first, each at least 6 m from the others.
-  std::vector<Vec3> picked;
-  for (float apart : {6.0f, 4.0f, 2.5f}) {
-    for (auto& c : cands) {
-      if (picked.size() >= 9) break;
-      bool ok = true;
-      for (auto& p : picked)
-        if (std::hypot(p.x - c.at.x, p.z - c.at.z) < apart) ok = false;
-      if (ok) picked.push_back(c.at);
-    }
+  for (auto& c : cands) sign_spots_.push_back(c.at);
+
+  // The walkable floor, worked out on a thread (a second or so for the city): from the desk outward.
+  auto grid = std::make_unique<NavGrid>();
+  NavGrid* g = grid.get();
+  building_ = std::move(grid);
+  Vec3 desk{0, desk_floor_y, 0};
+  if (collider.empty()) {
+    float x0 = -12, x1 = 12, z0 = -12, z1 = 12;
+    if (scene.walk_max_x > scene.walk_min_x) x0 = scene.walk_min_x, x1 = scene.walk_max_x, z0 = scene.walk_min_z, z1 = scene.walk_max_z;
+    g->build_flat(x0, x1, z0, z1, desk_floor_y, 0.5f);
+    built_ = true;
+    return;
   }
-  // Not enough signs (the apartment, the plain grid): a ring round the desk, kept on the floor.
-  for (int k = 0; picked.size() < 9 && k < 64; ++k) {
-    float a = float(k) * 2.39996f, r = 4.0f + float(k % 4) * 2.0f;
-    Vec3 at{std::sin(a) * r, desk_floor_y, -std::cos(a) * r};
-    float y;
-    if (ground(at.x, at.z, desk_floor_y + 1.0f, y)) at.y = y;
-    if (scene.walk_max_x > scene.walk_min_x) scene.clamp_to_floor(at);
-    bool ok = true;
-    for (auto& p : picked)
-      if (std::hypot(p.x - at.x, p.z - at.z) < 1.5f) ok = false;
-    if (ok) picked.push_back(at);
-  }
-  static const char* order[] = {"code", "build", "research", "writing", "chat", "design", "game", "music", "finance"};
-  auto_spots_.clear();
-  for (size_t i = 0; i < picked.size() && i < 9; ++i) auto_spots_.push_back({order[i], picked[i], spot_label(order[i])});
-  crowd_.spots = auto_spots_;
-  int mine = read_spots() ? 1 : 0;
+  auto map = std::make_shared<Collider>(collider);
+  builder_ = std::thread([this, g, map, desk] {
+    g->build(desk, 45.0f, 0.5f,
+             [&](float x, float z, float top, float depth, float& y) { return map->ground(x, z, top, depth, y); },
+             [&](Vec3 a, Vec3 b, float r) { return map->blocked(a, b, r); });
+    built_ = true;
+  });
+}
+
+void Npcs::poll_nav() {
+  if (nav_ready_ || !built_) return;
+  if (builder_.joinable()) builder_.join();
+  nav_ = std::move(*building_);
+  building_.reset();
+  nav_ready_ = true;
+  crowd_.set_nav(&nav_);
+  make_up_spots();
+  read_spots();
+  crowd_.reaim(Vec3{0, desk_floor_, 0});
   if (log) {
+    int mine = 0;
+    for (auto& s : crowd_.spots) mine += s.mine;
     char line[200];
-    std::snprintf(line, sizeof line, "npcs: %zu places for work (%zu from signs)%s", crowd_.spots.size(),
-                  std::min<size_t>(9, cands.size()), mine ? ", some of them yours (spots.txt)" : "");
+    std::snprintf(line, sizeof line, "npcs: %zu m2 of floor to walk; %zu workspots (%d yours)",
+                  nav_.reachable() / 4, crowd_.spots.size(), mine);
     log(line);
   }
 }
 
-// spots.txt: "kind x y z" a line, round the desk (the room's coordinates). Replaces the made-up one of that kind.
-bool Npcs::read_spots() {
-  if (dir_.empty()) return false;
+// Workspots of their own when Milk hasn't made any: the lit signs nearest the desk that people can reach, each
+// 6 m from the others; then a ring round the desk; and an entrance about 18 m off.
+void Npcs::make_up_spots() {
+  std::vector<Vec3> picked;
+  auto reach = [&](Vec3 p, Vec3& out) { return nav_.nearest(p, out, 2.5f); };
+  for (float apart : {6.0f, 4.0f, 2.5f})
+    for (auto& c : sign_spots_) {
+      if (picked.size() >= 9) break;
+      Vec3 at;
+      if (!reach(c, at)) continue;
+      bool ok = std::none_of(picked.begin(), picked.end(), [&](Vec3 p) { return std::hypot(p.x - at.x, p.z - at.z) < apart; });
+      if (ok) picked.push_back(at);
+    }
+  for (int k = 0; picked.size() < 9 && k < 64; ++k) {
+    float a = float(k) * 2.39996f, r = 4.0f + float(k % 4) * 2.0f;
+    Vec3 at;
+    if (!reach({std::sin(a) * r, desk_floor_, -std::cos(a) * r}, at)) continue;
+    bool ok = std::none_of(picked.begin(), picked.end(), [&](Vec3 p) { return std::hypot(p.x - at.x, p.z - at.z) < 1.5f; });
+    if (ok) picked.push_back(at);
+  }
+  static const char* order[] = {"code", "build", "research", "writing", "chat", "design", "game", "music", "finance"};
+  crowd_.spots.clear();
+  for (size_t i = 0; i < picked.size() && i < 9; ++i) crowd_.spots.push_back({order[i], picked[i], spot_label(order[i])});
+  Vec3 door;
+  if (nav_.spot_away({0, desk_floor_, 0}, 18.0f, door)) crowd_.spots.push_back({"entrance", door, spot_label("entrance")});
+}
+
+// spots.txt: Milk's workspots, "kind x y z radius" a line (metres round the desk).
+void Npcs::read_spots() {
+  if (dir_.empty()) return;
   std::ifstream f(dir_ + L"\\spots.txt");
-  if (!f) return false;
+  if (!f) return;
   std::string line;
-  bool any = false;
   while (std::getline(f, line)) {
     std::istringstream ss(line);
     Spot s;
-    if (!(ss >> s.kind >> s.at.x >> s.at.y >> s.at.z) || s.kind[0] == '#') continue;
+    if (!(ss >> s.kind >> s.at.x >> s.at.y >> s.at.z) || s.kind.empty() || s.kind[0] == '#') continue;
+    if (!(ss >> s.radius)) s.radius = 1.5f;
+    s.radius = std::clamp(s.radius, 0.5f, 8.0f);
     s.label = spot_label(s.kind);
-    auto it = std::find_if(crowd_.spots.begin(), crowd_.spots.end(), [&](const Spot& o) { return o.kind == s.kind; });
-    if (it != crowd_.spots.end()) *it = s;
-    else crowd_.spots.push_back(s);
-    any = true;
+    s.mine = true;
+    if (s.kind == "entrance")  // one entrance: hers replaces the made-up one
+      crowd_.spots.erase(std::remove_if(crowd_.spots.begin(), crowd_.spots.end(), [](const Spot& o) { return o.kind == "entrance"; }),
+                         crowd_.spots.end());
+    crowd_.spots.push_back(s);
   }
-  return any;
 }
 
 void Npcs::save_spots() {
   if (dir_.empty()) return;
   std::ofstream f(dir_ + L"\\spots.txt", std::ios::trunc);
-  f << "# Where each kind of work goes: kind x y z (metres round the desk). POST /spot {kind} sets one.\n";
+  f << "# Milk's workspots: kind x y z radius (metres round the desk). kind: a kind of work, any, or entrance.\n";
   for (auto& s : crowd_.spots) {
-    bool made_up = std::any_of(auto_spots_.begin(), auto_spots_.end(), [&](const Spot& a) {
-      return a.kind == s.kind && a.at.x == s.at.x && a.at.z == s.at.z;
-    });
-    if (made_up) continue;
+    if (!s.mine) continue;
     char line[160];
-    std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f\n", s.kind.c_str(), s.at.x, s.at.y, s.at.z);
+    std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f %.1f\n", s.kind.c_str(), s.at.x, s.at.y, s.at.z, s.radius);
     f << line;
   }
+}
+
+bool Npcs::floor_hit(const Ray& ray, Vec3& at) const { return nav_ready_ && nav_.ray_hit(ray, at); }
+
+void Npcs::add_workspot(const std::string& kind, Vec3 at, float radius, Vec3 milk) {
+  Vec3 on;
+  if (nav_ready_ && nav_.nearest(at, on, 3.0f)) at = on;
+  if (kind == "entrance")
+    crowd_.spots.erase(std::remove_if(crowd_.spots.begin(), crowd_.spots.end(), [](const Spot& o) { return o.kind == "entrance"; }),
+                       crowd_.spots.end());
+  crowd_.spots.push_back({kind, at, spot_label(kind), std::clamp(radius, 0.5f, 8.0f), true});
+  save_spots();
+  crowd_.reaim(milk);
+  spots_shown_until_ = last_ms_ + 20000;
+  if (log) log(("npcs: a workspot for " + kind + " made").c_str());
+}
+
+bool Npcs::remove_workspot(Vec3 near, Vec3 milk) {
+  int best = -1;
+  float bd = 4.0f;
+  for (int i = 0; i < (int)crowd_.spots.size(); ++i) {
+    const Spot& s = crowd_.spots[i];
+    float d = std::hypot(s.at.x - near.x, s.at.z - near.z);
+    if (s.mine && d < bd) bd = d, best = i;
+  }
+  if (best < 0) return false;
+  std::string kind = crowd_.spots[best].kind;
+  crowd_.spots.erase(crowd_.spots.begin() + best);
+  if (kind == "entrance") {  // the made-up one again
+    Vec3 door;
+    if (nav_ready_ && nav_.spot_away({0, desk_floor_, 0}, 18.0f, door)) crowd_.spots.push_back({"entrance", door, spot_label("entrance")});
+  }
+  save_spots();
+  crowd_.reaim(milk);
+  spots_shown_until_ = last_ms_ + 20000;
+  return true;
 }
 
 // --- the feed ---
 
 bool Npcs::handle(const AgentRequest& req, double now, Vec3 milk, AgentReply& reply) {
-  if (req.path == "/spot") {
+  if (req.path == "/spot" || req.path == "/unspot") {
     if (req.method != "POST") {
-      reply = {405, "application/json", "{\"error\": \"POST /spot\"}"};
+      reply = {405, "application/json", "{\"error\": \"POST " + req.path + "\"}"};
+      return true;
+    }
+    if (!nav_ready_) {
+      reply = {503, "application/json", "{\"error\": \"the city's floor is still being worked out; try again\"}"};
+      return true;
+    }
+    if (req.path == "/unspot") {
+      bool ok = remove_workspot(milk, milk);
+      reply = {ok ? 200 : 404, "application/json", ok ? "{\"ok\": true}" : "{\"error\": \"none of Milk's workspots near her\"}"};
       return true;
     }
     json::Value v;
-    std::string kind = json::parse(req.body.empty() ? "{}" : req.body, v) ? v.str("kind") : "";
+    bool parsed = json::parse(req.body.empty() ? "{}" : req.body, v);
+    std::string kind = parsed ? v.str("kind", "any") : "";
     auto& ks = task_kinds();
-    if (std::find(ks.begin(), ks.end(), kind) == ks.end() || kind == "claude") {
+    if ((std::find(ks.begin(), ks.end(), kind) == ks.end() && kind != "any" && kind != "entrance") || kind == "claude") {
       reply = {400, "application/json",
-               "{\"error\": \"kind: one of code, build, research, writing, design, music, finance, game, chat\"}"};
+               "{\"error\": \"kind: any, entrance, or one of code, build, research, writing, design, music, finance, game, chat\"}"};
       return true;
     }
-    Spot s{kind, milk, spot_label(kind)};
-    auto it = std::find_if(crowd_.spots.begin(), crowd_.spots.end(), [&](const Spot& o) { return o.kind == kind; });
-    if (it != crowd_.spots.end()) *it = s;
-    else crowd_.spots.push_back(s);
-    save_spots();
-    crowd_.reaim(milk);  // those working there go to the new place
+    add_workspot(kind, milk, float(v.num("radius", 1.5)), milk);
     reply = {200, "application/json", "{\"ok\": true, \"kind\": " + json::quote(kind) + "}"};
     return true;
   }
@@ -254,8 +334,9 @@ bool Npcs::handle(const AgentRequest& req, double now, Vec3 milk, AgentReply& re
     body += "], \"spots\": [";
     for (size_t i = 0; i < crowd_.spots.size(); ++i) {
       char at[160];
-      std::snprintf(at, sizeof at, "%s{\"kind\": \"%s\", \"at\": [%.1f, %.1f, %.1f]}", i ? ", " : "",
-                    crowd_.spots[i].kind.c_str(), crowd_.spots[i].at.x, crowd_.spots[i].at.y, crowd_.spots[i].at.z);
+      std::snprintf(at, sizeof at, "%s{\"kind\": \"%s\", \"at\": [%.1f, %.1f, %.1f], \"radius\": %.1f, \"mine\": %s}",
+                    i ? ", " : "", crowd_.spots[i].kind.c_str(), crowd_.spots[i].at.x, crowd_.spots[i].at.y,
+                    crowd_.spots[i].at.z, crowd_.spots[i].radius, crowd_.spots[i].mine ? "true" : "false");
       body += at;
     }
     reply = {200, "application/json", body + "]}"};
@@ -377,14 +458,17 @@ void Npcs::gather(double now, const std::vector<Agent>& agents, Vec3 milk) {
 
 // --- each frame ---
 
-void Npcs::frame(double now, Vec3 milk, Vec3 eye, const std::vector<Agent>& agents, const Crowd::WalkFn& walk,
-                 Renderer& renderer, Cards& cards, std::vector<Panel>& extras,
-                 std::vector<ID3D11ShaderResourceView*>& pictures) {
+void Npcs::frame(double now, Vec3 milk, Vec3 eye, const std::vector<Agent>& agents, Renderer& renderer,
+                 Cards& cards, std::vector<Panel>& extras, std::vector<ID3D11ShaderResourceView*>& pictures,
+                 std::vector<Beam>& beams) {
   if (!loaded_) return;
   float dt = last_ms_ > 0 ? float(std::min(100.0, now - last_ms_) / 1000.0) : 0.0f;
   last_ms_ = now;
+  poll_nav();
+  if (!nav_ready_) return;  // nobody walks till they know where the floor is
   if (now - last_scan_ >= kScanMs) gather(now, agents, milk);
-  crowd_.step(dt, milk, walk);
+  crowd_.step(dt, milk);
+  workspot_marks(eye, cards, extras, pictures, beams);
 
   std::vector<Renderer::CrowdMember> members;
   for (auto& n : crowd_.npcs) {
@@ -424,7 +508,7 @@ void Npcs::frame(double now, Vec3 milk, Vec3 eye, const std::vector<Agent>& agen
       body = n.task.title;
       if (!n.task.says.empty() && n.task.says != n.task.title) body += "\n" + n.task.says;
       if (!n.task.where.empty()) body += "\nin " + n.task.where;
-      if (!n.claude) body += std::string("\nat ") + spot_label(n.task.kind);
+      if (const Spot* sp = crowd_.spot_of(n); sp && !n.claude) body += std::string("\nat ") + sp->label;
       if (!n.task.open.empty() || n.claude) body += "\n(click again to open it)";
     } else {
       body = n.claude ? n.task.title : (n.task.says.empty() ? n.task.title : n.task.says);
@@ -439,6 +523,42 @@ void Npcs::frame(double now, Vec3 milk, Vec3 eye, const std::vector<Agent>& agen
     c.distance = std::max(0.5f, d);
     c.height = top.y - eye.y + c.panel_height() / 2;
     extras.push_back(c);
+    pictures.push_back(pic);
+  }
+}
+
+// Workspots shown: a ring on the floor round each, and a small sign in its middle. While "Show workspots" is on,
+// and for a while after one changes.
+void Npcs::workspot_marks(Vec3 eye, Cards& cards, std::vector<Panel>& extras,
+                          std::vector<ID3D11ShaderResourceView*>& pictures, std::vector<Beam>& beams) {
+  if (!show_spots_ && last_ms_ > spots_shown_until_) return;
+  for (auto& s : crowd_.spots) {
+    float d = std::hypot(s.at.x - eye.x, s.at.z - eye.z);
+    if (d > 45) continue;
+    uint32_t c = s.kind == "entrance" ? 0xFFFFFF : s.kind == "any" ? 0xD97757 : colour_of(s.kind);
+    float rgb[3] = {float((c >> 16) & 255) / 255, float((c >> 8) & 255) / 255, float(c & 255) / 255};
+    const int segs = 28;
+    for (int k = 0; k < segs; ++k) {
+      float a0 = float(k) / segs * 2 * kPi, a1 = float(k + 1) / segs * 2 * kPi;
+      Beam b;
+      b.from = s.at + Vec3{std::sin(a0) * s.radius, 0.03f, -std::cos(a0) * s.radius};
+      b.to = s.at + Vec3{std::sin(a1) * s.radius, 0.03f, -std::cos(a1) * s.radius};
+      b.width = 0.025f;
+      b.rgba[0] = rgb[0], b.rgba[1] = rgb[1], b.rgba[2] = rgb[2], b.rgba[3] = s.mine ? 0.9f : 0.35f;
+      beams.push_back(b);
+    }
+    Panel p;
+    p.exe = "workspot";
+    p.width = std::clamp(0.3f + d * 0.02f, 0.3f, 1.0f);
+    std::string title = s.kind == "entrance" ? "The entrance" : s.kind == "any" ? "A workspot for anyone" : "A workspot: " + s.kind;
+    std::string body = s.mine ? std::string(s.label) : std::string(s.label) + " (made up; make your own to replace it)";
+    auto* pic = cards.get(widen(title), widen(body), c, p.aspect);
+    Vec3 top = s.at + Vec3{0, 1.0f, 0};
+    p.anchor = eye;
+    p.yaw = std::atan2(top.x - eye.x, -(top.z - eye.z));
+    p.distance = std::max(0.5f, d);
+    p.height = top.y - eye.y;
+    extras.push_back(p);
     pictures.push_back(pic);
   }
 }

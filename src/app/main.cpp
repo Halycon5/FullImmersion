@@ -81,6 +81,7 @@ constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmall
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
 constexpr UINT kMenuShopEdit = 1990, kMenuShopScripts = 1991, kMenuShopHere = 2000;  // + the shop
+constexpr UINT kMenuSpotBase = 3000, kMenuSpotEntrance = 3090, kMenuSpotRemove = 3091, kMenuSpotShow = 3092;
 
 std::wstring data_dir() {
   // FI_DATA_DIR: another folder for the layout, log and door (a test copy beside Milk's own).
@@ -711,19 +712,8 @@ struct App {
     if (vr && xr) return {head.position.x, rig.pos.y + xr->floor_y(), head.position.z};
     return room.camera.pos + Vec3{0, floor_here(), 0};
   }
-  // A step for an NPC: along the map's floors and round its walls, or kept in the apartment.
-  Vec3 npc_walk(Vec3 feet, float dx, float dz) const {
-    if (!collider.empty()) return collider.walk(feet, dx, dz);
-    Vec3 to{feet.x + dx, feet.y, feet.z + dz};
-    if (renderer.has_scene()) scene.clamp_to_floor(to);
-    return to;
-  }
-  void place_npc_spots(float floor) {
-    npcs.place_spots(scene, [this, floor](float x, float z, float top, float& y) {
-      if (collider.empty()) return y = floor, true;
-      return collider.ground(x, z, top, 8, y);
-    }, floor);
-  }
+  // Where NPCs can walk, worked out again for this map (on a thread).
+  void place_npc_spots(float floor) { npcs.set_map(scene, collider, floor); }
 
   void keep_in_room(Vec3& p) {
     if (!collider.empty()) return;  // the map's walls do it
@@ -855,6 +845,23 @@ struct App {
     AppendMenuW(shopm, MF_STRING, kMenuShopScripts, L"Open the scripts folder");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)shopm, L"Shops");
     if (tv && tv->can_hang()) AppendMenuW(m, MF_STRING, kMenuTv, L"Put the TV here (a wall or the floor)");
+    // Workspots: where Claude's NPCs work, made where you right-clicked (or where you stand).
+    HMENU spotm = CreatePopupMenu();
+    UINT ready = npcs.ready() ? 0 : MF_GRAYED;
+    HMENU forkind = CreatePopupMenu();
+    AppendMenuW(forkind, MF_STRING | ready, kMenuSpotBase, L"Everyone");
+    AppendMenuW(forkind, MF_SEPARATOR, 0, nullptr);
+    auto& kinds = task_kinds();
+    for (size_t i = 0; i < kinds.size() && i < 80; ++i)
+      if (kinds[i] != "claude")
+        AppendMenuW(forkind, MF_STRING | ready, kMenuSpotBase + 1 + UINT(i), (widen(kinds[i]) + L" tasks").c_str());
+    AppendMenuW(spotm, MF_POPUP | ready, (UINT_PTR)forkind, L"Make a workspot here for");
+    AppendMenuW(spotm, MF_STRING | ready, kMenuSpotEntrance, L"Make the entrance here (where they come and go)");
+    AppendMenuW(spotm, MF_STRING | ready, kMenuSpotRemove, L"Remove my workspot here");
+    AppendMenuW(spotm, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(spotm, MF_STRING | (npcs.showing_spots() ? MF_CHECKED : 0), kMenuSpotShow, L"Show workspots");
+    if (npcs.shown()) AppendMenuW(m, MF_POPUP, (UINT_PTR)spotm, npcs.ready() ? L"Workspots" : L"Workspots (working out the floor...)");
+    else DestroyMenu(spotm);
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     HMENU livem = CreatePopupMenu();
     AppendMenuW(livem, MF_STRING | (live_mode == LiveMode::Auto ? MF_CHECKED : 0), kMenuLiveAuto,
@@ -896,6 +903,22 @@ struct App {
       scene_floor = 1e9f;
       apply_scene(floor_here());
       touch();
+    }
+    else if (cmd == kMenuSpotShow) npcs.show_spots(!npcs.showing_spots());
+    else if (cmd >= kMenuSpotBase && cmd <= kMenuSpotRemove) {
+      // Where you right-clicked on the floor; else where you stand.
+      Vec3 where = milk_feet(), hit;
+      if (at_room && npcs.floor_hit(renderer.ray_through(view_cam(), float(at.x), float(at.y)), hit)) where = hit;
+      if (cmd == kMenuSpotRemove) {
+        if (!npcs.remove_workspot(where, milk_feet()))
+          MessageBoxW(hwnd, L"None of your workspots is near there.", L"FullImmersion", MB_ICONINFORMATION);
+      } else {
+        std::string kind = cmd == kMenuSpotEntrance ? "entrance"
+                           : cmd == kMenuSpotBase   ? "any"
+                           : cmd - kMenuSpotBase - 1 < task_kinds().size() ? task_kinds()[cmd - kMenuSpotBase - 1]
+                                                                            : "any";
+        npcs.add_workspot(kind, where, 1.5f, milk_feet());
+      }
     }
     else if (cmd == kMenuQuit) running = false;
   }
@@ -1136,9 +1159,8 @@ struct App {
       extras.push_back(c);
       extra_pictures.push_back(pic);
     }
-    npcs.frame(now, milk_feet(), vr ? head.position : view_cam().pos, desk.agents,
-               [this](Vec3 feet, float dx, float dz) { return npc_walk(feet, dx, dz); }, renderer, *cards, extras,
-               extra_pictures);
+    npcs.frame(now, milk_feet(), vr ? head.position : view_cam().pos, desk.agents, renderer, *cards, extras,
+               extra_pictures, agent_beams);
     cards->sweep();
     boards.frame(now, desk.agents, extras, extra_pictures);
   }
