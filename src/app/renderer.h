@@ -70,6 +70,22 @@ class Renderer {
   void update_body(int slot, const std::vector<SceneVertex>& vertices);
   void show_body(int slot, bool on) { bodies_[slot].shown = on; }
   void show_crosshair(bool on) { crosshair_ = on; }
+  // The crowd (the city's NPCs, src/core/crowd.h): one body posed ahead of time into a few frames (a vertex buffer
+  // each, its feet at the origin facing as yaw 0), every NPC drawn in one of them, turned and set down where it
+  // stands. Nothing is skinned while drawing. set_crowd with no frames takes it away.
+  struct CrowdMember {
+    int frame = 0;
+    Vec3 feet;
+    float yaw = 0;                     // as the camera's
+    float tint[3] = {1, 1, 1};         // its own colour, mixed into the body's by tint_mix
+    float tint_mix = 0;
+    float fade = 1;                    // 0..1: dithered away as it fades
+  };
+  void set_crowd(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 4>>& colours,
+                 const std::vector<std::pair<uint32_t, uint32_t>>& ranges,
+                 const std::vector<std::vector<SceneVertex>>& frames);
+  void set_crowd_members(std::vector<CrowdMember> m) { crowd_members_ = std::move(m); }
+  int crowd_frames() const { return int(crowd_vbs_.size()); }
   // A texture's average colour (linear, 0..1), loading it if it isn't yet: what a sign would light round it with.
   std::array<float, 3> average_colour(const std::wstring& asset_dir, const std::string& name);
   // A picture copied (and scaled) into any target: a window into its quad layer's swapchain.
@@ -111,6 +127,14 @@ class Renderer {
     std::vector<std::pair<uint32_t, uint32_t>> ranges;
     bool shown = false, ready = false;
   } bodies_[kBodies];
+  void draw_crowd();
+  std::vector<winrt::com_ptr<ID3D11Buffer>> crowd_vbs_;
+  winrt::com_ptr<ID3D11Buffer> crowd_ib_, cb_crowd_;
+  winrt::com_ptr<ID3D11VertexShader> vs_crowd_;
+  winrt::com_ptr<ID3D11PixelShader> ps_crowd_;
+  std::vector<std::array<float, 4>> crowd_colours_;
+  std::vector<std::pair<uint32_t, uint32_t>> crowd_ranges_;
+  std::vector<CrowdMember> crowd_members_;
   bool crosshair_ = false;
   float scene_cb_[4 * 23] = {};  // the lights as last drawn with (the body is lit the same)
   std::vector<SceneLight> all_lights_;           // the scene's, the nearest 8 drawn with

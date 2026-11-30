@@ -23,9 +23,13 @@
 //   window. Right-click empty space: "Back to my desk", and the surroundings.
 //   Headset: the left stick walks where you look, the right stick turns you 30 degrees a flick (each only when
 //   that hand isn't on a window or carrying a panel). The trigger on a title bar carries the panel.
+// M6: Claude's tasks walk the city as sophonts (src/app/npcs.h): one for each Claude Code session on this PC,
+// each agent at the door and each task reported to it, plus Claude itself going round them. Click one for its
+// card; click again to open it.
 // Windows slid under the pointer go back where they were when it leaves them (src/app/passthrough.h).
 #include "app/agent_door.h"
 #include "app/cards.h"
+#include "app/npcs.h"
 #include "app/passthrough.h"
 #include "app/renderer.h"
 #include "app/xr.h"
@@ -169,6 +173,7 @@ struct App {
   std::vector<Panel> extras;  // this frame's agent cards and notes, drawn like panels
   std::vector<ID3D11ShaderResourceView*> extra_pictures;
   std::vector<Beam> agent_beams;
+  Npcs npcs;  // Claude's tasks as people in the city (src/app/npcs.h)
 
   // --- the headset (M2) ---
   bool vr = false;
@@ -397,6 +402,7 @@ struct App {
           start_carry(hit->panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
           break;
         }
+        if (!hit && npcs.click(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) break;
         if (!hit) take_keys();
         if (twice && !hit) {  // a double-click on the floor: walk there
           if (auto p = floor_at(local)) {
@@ -453,6 +459,7 @@ struct App {
         collider = Collider{};
         scene_floor = 1e9f;
         logf("scene none");
+        place_npc_spots(floor);
       }
       return;
     }
@@ -470,6 +477,7 @@ struct App {
          map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
          narrow(asset_dir).c_str());
     settle();
+    place_npc_spots(floor);
   }
   bool load_map(float floor, std::string& err) {
     std::wstring dir = asset_dir + L"\\map";
@@ -520,6 +528,25 @@ struct App {
   float floor_here() const {
     if (vr && xr) return xr->floor_y();
     return room.scene == "city8" ? -1.6f : -1.2f;  // walking a city: standing height
+  }
+
+  // Where Milk stands: her feet on the floor.
+  Vec3 milk_feet() const {
+    if (vr && xr) return {head.position.x, rig.pos.y + xr->floor_y(), head.position.z};
+    return room.camera.pos + Vec3{0, floor_here(), 0};
+  }
+  // A step for an NPC: along the map's floors and round its walls, or kept in the apartment.
+  Vec3 npc_walk(Vec3 feet, float dx, float dz) const {
+    if (!collider.empty()) return collider.walk(feet, dx, dz);
+    Vec3 to{feet.x + dx, feet.y, feet.z + dz};
+    if (renderer.has_scene()) scene.clamp_to_floor(to);
+    return to;
+  }
+  void place_npc_spots(float floor) {
+    npcs.place_spots(scene, [this, floor](float x, float z, float top, float& y) {
+      if (collider.empty()) return y = floor, true;
+      return collider.ground(x, z, top, 8, y);
+    }, floor);
   }
 
   void keep_in_room(Vec3& p) {
@@ -730,6 +757,10 @@ struct App {
     double now = now_ms();
     door.serve([&](const AgentRequest& req) {
       if (req.method == "GET" && req.path == "/look") return look(req);
+      if (AgentReply nr; npcs.handle(req, now, milk_feet(), nr)) {
+        if (nr.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
+        return nr;
+      }
       AgentReply r = desk.handle(req, now);
       if (r.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
       if (desk.changed) {
@@ -793,6 +824,9 @@ struct App {
       extras.push_back(c);
       extra_pictures.push_back(pic);
     }
+    npcs.frame(now, milk_feet(), vr ? head.position : view_cam().pos, desk.agents,
+               [this](Vec3 feet, float dx, float dz) { return npc_walk(feet, dx, dz); }, renderer, *cards, extras,
+               extra_pictures);
     cards->sweep();
   }
 
@@ -932,6 +966,11 @@ struct App {
     bool title = sel_down && on_live_picture(h.hit) && on_title_bar(win_of(room.panels[h.hit->panel]), h.hit->u, h.hit->v);
     if (h.hit && (sq_down || (sel_down && (h.hit->handle || title)))) {
       grab(h.hit->panel);
+      return;
+    }
+
+    if (!h.hit && sel_down && npcs.click(ray)) {  // an NPC: its card, or (again) its task
+      xr->pulse(i, 0.01f, 0.3f);
       return;
     }
 
@@ -1194,7 +1233,13 @@ struct App {
     agents_frame();
     POINT local;
     hover.reset();
-    if (visible && drag == Drag::None && cursor_in_room(local)) hover = pick_at(local);
+    if (visible && drag == Drag::None && cursor_in_room(local)) {
+      hover = pick_at(local);
+      Ray r = renderer.ray_through(view_cam(), float(local.x), float(local.y));
+      npcs.hover(hover ? nullptr : &r);
+    } else {
+      npcs.hover(nullptr);
+    }
     if (!on_live_picture(hover) && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       pass->close();  // the pointer has left the picture: the room takes the mouse back
 
@@ -1242,6 +1287,8 @@ struct App {
     renderer.set_body(0, &m.indices, colours, ranges, m.vertices.size());
     logf("body: %zu joints, %zu vertices, %zu triangles", m.joints.size(), m.vertices.size(), m.indices.size() / 3);
     body.set_model(std::move(m));
+    npcs.log = [](const char* line) { logf("%s", line); };
+    npcs.load(body.model(), renderer);
     const char* kinds[7] = {"concrete", "metal", "wood", "glass", "soft", "soft", "stone"};
     int loaded = 0;
     for (int k = 0; k < 7; ++k)
@@ -1440,6 +1487,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   g_app = &app;
   std::wstring dir = data_dir();
   app.layout_path = dir + L"\\layout.json";
+  app.npcs.set_dir(dir);
   bool headless_run = false;
   {
     int n = 0;

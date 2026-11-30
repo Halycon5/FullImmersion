@@ -177,6 +177,17 @@ int Body::update(const BodyPose& pose) {
   turn[LArm] = qy(-(elbow + 0.2f * a * std::max(0.0f, -sl)));
   turn[RArm] = qy(elbow + 0.2f * a * std::max(0.0f, sl));
   float bob = -a * (0.02f + 0.03f * run) * (1 - std::fabs(c));
+  // At work: upper arms forward, forearms out level, hands tapping in turn, head bent to it.
+  float w = std::clamp(pose.busy, 0.0f, 1.0f) * (1 - a);
+  if (w > 0) {
+    float tap = std::sin(time_ * 9.0f), tap2 = std::sin(time_ * 9.0f + 2.1f);
+    turn[LUpArm] = qx(-w * (0.42f + 0.06f * tap)) * qz(-down);
+    turn[RUpArm] = qx(-w * (0.42f + 0.06f * tap2)) * qz(down);
+    turn[LArm] = qy(-(elbow + w * 1.1f));
+    turn[RArm] = qy(elbow + w * 1.1f);
+    turn[Head] = qx(w * (0.22f + 0.03f * std::sin(time_ * 0.7f))) * qy(w * 0.12f * std::sin(time_ * 0.31f));
+    turn[Spine] = qx(breathe + w * 0.06f);
+  }
 
   // Into the room: the model's +z turned to the way you face, its feet at yours.
   M4 place = trs(pose.feet, qy(kPi - pose.yaw), {1, 1, 1});

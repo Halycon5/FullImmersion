@@ -1,0 +1,401 @@
+#include "core/tasks.h"
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <functional>
+
+namespace fi {
+
+namespace {
+
+using json::quote;
+using Kind = json::Value::Kind;
+
+bool alnum(char c) { return std::isalnum((unsigned char)c) != 0; }
+
+// `word` in `text` (both lower case) standing on its own: not inside a longer word. A word ending in '*' may
+// run on ("design*" finds "designing").
+bool has_word(const std::string& text, std::string word) {
+  bool prefix = !word.empty() && word.back() == '*';
+  if (prefix) word.pop_back();
+  for (size_t at = text.find(word); at != std::string::npos; at = text.find(word, at + 1)) {
+    bool left = at == 0 || !alnum(text[at - 1]);
+    size_t end = at + word.size();
+    bool right = prefix || end >= text.size() || !alnum(text[end]);
+    if (left && right) return true;
+  }
+  return false;
+}
+
+std::string squash(const std::string& s) {  // runs of whitespace to one space, trimmed
+  std::string out;
+  bool space = false;
+  for (char c : s) {
+    if (std::isspace((unsigned char)c)) {
+      space = !out.empty();
+      continue;
+    }
+    if (space) out += ' ';
+    space = false;
+    out += c;
+  }
+  return out;
+}
+
+std::string clip(const std::string& s, size_t max) {
+  if (s.size() <= max) return s;
+  size_t cut = s.rfind(' ', max);
+  if (cut == std::string::npos || cut < max / 2) cut = max;
+  while (cut > 0 && (s[cut - 1] & 0xC0) == 0x80) --cut;  // never in the middle of a UTF-8 character
+  if (cut > 0 && (unsigned char)s[cut - 1] >= 0xC0) --cut;
+  return s.substr(0, cut) + "...";
+}
+
+// The text of a message's content: a string, or the text parts of an array.
+std::string text_of(const json::Value* content) {
+  if (!content) return {};
+  if (content->kind == Kind::String) return content->s;
+  std::string out;
+  if (content->kind == Kind::Array)
+    for (auto& part : content->a)
+      if (part.str("type") == "text") out += (out.empty() ? "" : "\n") + part.str("text");
+  return out;
+}
+
+bool has_part(const json::Value* content, const char* type) {
+  if (!content || content->kind != Kind::Array) return false;
+  for (auto& part : content->a)
+    if (part.str("type") == type) return true;
+  return false;
+}
+
+// What a tool use is doing, in a few words: "Bash: cmake --build ...", "Edit: renderer.cpp".
+std::string tool_words(const json::Value& use) {
+  std::string name = use.str("name");
+  if (name.rfind("mcp__", 0) == 0) {  // mcp__server__tool: the tool
+    size_t k = name.rfind("__");
+    name = name.substr(k + 2);
+  }
+  const json::Value* in = use.get("input");
+  std::string what;
+  if (in) {
+    for (const char* key : {"description", "file_path", "command", "pattern", "query", "url", "prompt"}) {
+      what = in->str(key);
+      if (!what.empty()) {
+        if (!std::strcmp(key, "file_path")) what = folder_name(what);
+        break;
+      }
+    }
+  }
+  what = squash(what);
+  return what.empty() ? name : name + ": " + clip(what, 60);
+}
+
+void each_line(const std::string& text, const std::function<void(const json::Value&)>& f) {
+  size_t at = 0;
+  while (at < text.size()) {
+    size_t end = text.find('\n', at);
+    if (end == std::string::npos) end = text.size();
+    if (end > at + 1 && text[at] == '{') {
+      json::Value v;
+      if (json::parse(text.substr(at, end - at), v) && v.kind == Kind::Object) f(v);
+    }
+    at = end + 1;
+  }
+}
+
+}  // namespace
+
+const std::vector<std::string>& task_kinds() {
+  static const std::vector<std::string> k = {"code",   "build", "research", "writing", "design",
+                                             "music",  "finance", "game",   "chat",    "claude"};
+  return k;
+}
+
+std::string kind_of(const std::string& text_in) {
+  std::string t = to_lower(text_in);
+  struct Rule {
+    const char* kind;
+    std::vector<const char*> words;
+  };
+  static const std::vector<Rule> rules = {
+      {"finance", {"finance*", "financial", "money", "bank*", "budget*", "payment*", "invoice*", "spending",
+                   "subscription*", "bill", "bills", "tax", "taxes", "era", "salary", "rent"}},
+      {"music", {"music", "song*", "audio", "sound*", "synth*", "melody", "soundtrack", "mix"}},
+      {"build", {"build*", "test*", "ci", "compile*", "deploy*", "release*", "merge*", "pr", "prs",
+                 "pull request*", "bug*", "fix*", "crash*", "debug*", "lint*"}},
+      {"design", {"design*", "ui", "ux", "art", "image*", "texture*", "icon*", "logo*", "style*", "look",
+                  "blender", "model*", "render*", "shader*", "picture*", "sticker*", "comfy*", "avatar*"}},
+      {"writing", {"writ*", "doc", "docs", "document*", "report*", "essay*", "notes", "memo*", "email*",
+                   "letter*", "lore", "story", "plan", "plans", "resume", "post*", "draft*", "summar*"}},
+      {"research", {"research*", "search*", "investigat*", "look up", "compare", "comparison", "find out",
+                    "explore", "learn*", "study", "question*", "why", "how does", "what is"}},
+      {"game", {"game*", "minecraft", "prism*", "rz", "resonance", "level*", "voxel*", "weapon*", "mod",
+                "mods", "modpack*", "gmod", "city", "sophont*", "npc*", "dungeon*", "server*"}},
+      {"code", {"code", "coding", "implement*", "refactor*", "feature*", "repo*", "branch*", "function*",
+                "api", "src", "class", "script*", "program*", "app", "tool*", "plugin*"}},
+  };
+  for (auto& r : rules)
+    for (auto* w : r.words)
+      if (has_word(t, w)) return r.kind;
+  return "chat";
+}
+
+bool waiting_state(const std::string& s) {
+  std::string t = to_lower(s);
+  for (const char* w : {"waiting", "blocked", "needs you", "need you", "question", "asking", "approval",
+                        "permission", "review"})
+    if (t.find(w) != std::string::npos) return true;
+  return false;
+}
+
+bool done_state(const std::string& s) {
+  std::string t = to_lower(s);
+  for (const char* w : {"done", "finished", "complete", "merged", "resolved", "gone", "stopped", "closed"})
+    if (has_word(t, w)) return true;
+  return false;
+}
+
+std::string folder_name(const std::string& path) {
+  std::string p = path;
+  while (!p.empty() && (p.back() == '\\' || p.back() == '/')) p.pop_back();
+  size_t k = p.find_last_of("\\/");
+  return k == std::string::npos ? p : p.substr(k + 1);
+}
+
+std::string title_from_prompt(const std::string& text, size_t max) {
+  // Tags out (a relay's wrapper, a system reminder's whole body); a few entities back.
+  std::string out;
+  out.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    char c = text[i];
+    if (c == '<') {
+      size_t end = text.find('>', i);
+      if (end == std::string::npos) break;
+      std::string tag = to_lower(text.substr(i + 1, std::min<size_t>(end - i - 1, 40)));
+      // Whole blocks that are never the ask itself.
+      for (const char* skip : {"system-reminder", "session-context", "command-message", "local-command"}) {
+        if (tag.rfind(skip, 0) == 0) {
+          size_t close = text.find(std::string("</") + skip, end);
+          if (close != std::string::npos) end = text.find('>', close);
+          if (end == std::string::npos) end = text.size() - 1;
+          break;
+        }
+      }
+      out += ' ';
+      i = end;
+      continue;
+    }
+    if (c == '&') {
+      static const std::pair<const char*, char> ents[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&amp;", '&'},
+                                                          {"&quot;", '"'}, {"&#39;", '\''}};
+      bool hit = false;
+      for (auto& e : ents)
+        if (text.compare(i, std::strlen(e.first), e.first) == 0) {
+          out += e.second;
+          i += std::strlen(e.first) - 1;
+          hit = true;
+          break;
+        }
+      if (hit) continue;
+    }
+    out += c;
+  }
+  out = squash(out);
+  // The first sentence, when it's long enough to say something.
+  for (size_t i = 0; i + 1 < out.size(); ++i)
+    if ((out[i] == '.' || out[i] == '?' || out[i] == '!' || out[i] == '\n') && out[i + 1] == ' ' && i >= 16) {
+      out = out.substr(0, i + 1);
+      break;
+    }
+  return clip(out, max);
+}
+
+bool summarize_transcript(const std::string& head, const std::string& tail, double quiet_s, TaskInfo& out) {
+  std::string title, cwd, session;
+  each_line(head, [&](const json::Value& v) {
+    if (session.empty()) session = v.str("sessionId");
+    if (cwd.empty()) cwd = v.str("cwd");
+    if (!title.empty() || v.str("type") != "user") return;
+    auto meta = v.get("isMeta");
+    if (meta && meta->b) return;
+    auto side = v.get("isSidechain");
+    if (side && side->b) return;
+    const json::Value* msg = v.get("message");
+    const json::Value* content = msg ? msg->get("content") : nullptr;
+    if (has_part(content, "tool_result")) return;
+    std::string t = title_from_prompt(text_of(content));
+    if (t.size() >= 3 && t[0] != '/') title = t;  // not a bare slash command
+  });
+
+  // The latest turn: what it did last, and whether it's still going.
+  enum class Last { None, Asked, Tool, Result, Said } last = Last::None;
+  std::string says;
+  each_line(tail, [&](const json::Value& v) {
+    std::string type = v.str("type");
+    if (type != "user" && type != "assistant") return;
+    if (session.empty()) session = v.str("sessionId");
+    if (cwd.empty() || v.str("cwd").size()) cwd = v.str("cwd", cwd);
+    const json::Value* msg = v.get("message");
+    const json::Value* content = msg ? msg->get("content") : nullptr;
+    if (type == "user") {
+      if (has_part(content, "tool_result")) {
+        last = Last::Result;
+      } else {
+        auto meta = v.get("isMeta");
+        if (meta && meta->b) return;
+        std::string t = title_from_prompt(text_of(content), 100);
+        if (t.empty()) return;
+        last = Last::Asked;
+        says = "Milk: " + t;
+      }
+      return;
+    }
+    if (content && content->kind == Kind::Array) {
+      bool tool = false;
+      for (auto& part : content->a) {
+        std::string pt = part.str("type");
+        if (pt == "tool_use") {
+          says = tool_words(part);
+          tool = true;
+        } else if (pt == "text" && !squash(part.str("text")).empty()) {
+          says = clip(squash(part.str("text")), 140);
+          tool = false;
+        }
+      }
+      last = tool ? Last::Tool : Last::Said;
+    }
+  });
+  if (session.empty() || last == Last::None) return false;
+
+  out.id = "cc:" + session;
+  out.source = "claude-code";
+  out.where = cwd;
+  out.name = cwd.empty() ? "Claude Code" : folder_name(cwd);
+  out.title = title.empty() ? "a Claude Code session" : title;
+  out.says = says;
+  if (last == Last::Said && quiet_s > 20) {
+    // Its turn is over: waiting on Milk if it ended on a question, otherwise resting.
+    std::string t = says;
+    while (!t.empty() && (std::isspace((unsigned char)t.back()) || t.back() == '.')) t.pop_back();
+    if (t.size() > 3 && t.compare(t.size() - 3, 3, "...") == 0) t.resize(t.size() - 3);
+    out.state = !t.empty() && t.back() == '?' ? "waiting" : "idle";
+  } else {
+    out.state = "working";  // a tool running (a build can be quiet for minutes), or just asked
+    if (last == Last::Tool && quiet_s > 60)
+      out.says = says + " (" + std::to_string(int(quiet_s / 60)) + " min)";
+  }
+  out.kind = kind_of(out.title + " " + out.name);
+  return true;
+}
+
+bool task_from_json(const json::Value& v, TaskInfo& out) {
+  if (v.kind != Kind::Object) return false;
+  out.id = v.str("id");
+  out.title = v.str("title");
+  if (out.id.empty() && out.title.empty()) return false;
+  out.name = v.str("name");
+  out.state = v.str("state", "working");
+  out.says = v.str("says");
+  out.kind = v.str("kind");
+  out.open = v.str("open");
+  out.where = v.str("where");
+  // Only links it's safe to hand to the shell: web pages and the Claude app.
+  if (!(out.open.rfind("https://", 0) == 0 || out.open.rfind("http://", 0) == 0 ||
+        out.open.rfind("claude://", 0) == 0))
+    out.open.clear();
+  auto& ks = task_kinds();
+  if (std::find(ks.begin(), ks.end(), out.kind) == ks.end()) out.kind.clear();
+  return true;
+}
+
+std::string task_json(const TaskInfo& t) {
+  return "{\"id\": " + quote(t.id) + ", \"name\": " + quote(t.name) + ", \"title\": " + quote(t.title) +
+         ", \"state\": " + quote(t.state) + ", \"says\": " + quote(t.says) + ", \"kind\": " + quote(t.kind) +
+         ", \"open\": " + quote(t.open) + ", \"source\": " + quote(t.source) + "}";
+}
+
+bool TaskBoard::handles(const AgentRequest& req) const {
+  return req.path == "/task" || req.path == "/task_done" || req.path == "/tasks";
+}
+
+AgentReply TaskBoard::handle(const AgentRequest& req, double now) {
+  auto fail = [](int status, const std::string& why) {
+    return AgentReply{status, "application/json", "{\"error\": " + quote(why) + "}"};
+  };
+  if (req.path == "/tasks" && req.method == "GET") {
+    std::string body = "{\"tasks\": [";
+    auto list = all();
+    for (size_t i = 0; i < list.size(); ++i) body += (i ? ", " : "") + task_json(list[i]);
+    return {200, "application/json", body + "]}"};
+  }
+  if (req.method != "POST") return fail(405, "POST " + req.path);
+  json::Value v;
+  if (!json::parse(req.body.empty() ? "{}" : req.body, v) || v.kind != Kind::Object)
+    return fail(400, "the body must be a JSON object");
+  std::string mine = "door:" + req.agent + "/";
+  if (req.path == "/task_done") {
+    std::string id = mine + v.str("id");
+    bool found = false;
+    for (auto& t : reported)
+      if (t.id == id) {
+        t.state = "done";
+        t.seen_ms = now;
+        found = true;
+      }
+    return found ? AgentReply{200, "application/json", "{\"ok\": true}"} : fail(404, "no such task");
+  }
+  TaskInfo t;
+  if (!task_from_json(v, t)) return fail(400, "a task needs a title (and an id, if you have several)");
+  t.id = mine + t.id;
+  if (t.name.empty()) t.name = req.agent;
+  t.source = "door";
+  t.seen_ms = now;
+  if (t.kind.empty()) t.kind = kind_of(t.title + " " + t.says);
+  auto it = std::find_if(reported.begin(), reported.end(), [&](const TaskInfo& o) { return o.id == t.id; });
+  if (it == reported.end()) {
+    if (reported.size() >= 64) return fail(429, "too many tasks");
+    reported.push_back(t);
+  } else {
+    *it = t;
+  }
+  return {200, "application/json", "{\"ok\": true, \"id\": " + quote(t.id) + "}"};
+}
+
+bool TaskBoard::read_file(const std::string& text, double now) {
+  json::Value v;
+  if (!json::parse(text, v)) return false;
+  const json::Value* list = v.kind == Kind::Array ? &v : v.get("tasks");
+  if (!list || list->kind != Kind::Array) return false;
+  from_file.clear();
+  for (auto& item : list->a) {
+    TaskInfo t;
+    if (!task_from_json(item, t)) continue;
+    if (t.id.empty()) t.id = t.title;
+    t.id = "file:" + t.id;
+    if (t.name.empty()) t.name = "Claude";
+    t.source = "file";
+    t.seen_ms = now;
+    if (t.kind.empty()) t.kind = kind_of(t.title + " " + t.says);
+    from_file.push_back(t);
+    if (from_file.size() >= 64) break;
+  }
+  return true;
+}
+
+void TaskBoard::tick(double now) {
+  reported.erase(std::remove_if(reported.begin(), reported.end(),
+                                [&](const TaskInfo& t) {
+                                  double age = now - t.seen_ms;
+                                  return age > kForgetMs || (done_state(t.state) && age > kDoneMs);
+                                }),
+                 reported.end());
+}
+
+std::vector<TaskInfo> TaskBoard::all() const {
+  std::vector<TaskInfo> out = reported;
+  out.insert(out.end(), from_file.begin(), from_file.end());
+  return out;
+}
+
+}  // namespace fi
