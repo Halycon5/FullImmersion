@@ -39,6 +39,8 @@ class Passthrough {
   HWND room_;
   HWND target_ = nullptr;
   POINT hole_{-1, -1};
+  bool posted_ = false;  // a fullscreen window: events are posted to it at (u_, v_), and it isn't moved
+  float u_ = 0, v_ = 0;
   struct Home {
     HWND window;
     POINT was;  // where it was before it was slid (its window rect's top left)

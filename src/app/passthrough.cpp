@@ -1,11 +1,33 @@
 #include "app/passthrough.h"
+#include "common/input.h"
 #include <algorithm>
 
 namespace fi {
 
+// Fullscreen (a video, a game): no frame, and the whole of its monitor. Such a window puts itself back on its
+// monitor whenever it's moved, so it can't be slid under the cursor.
+static bool fullscreen(HWND w) {
+  if (GetWindowLongW(w, GWL_STYLE) & WS_CAPTION) return false;
+  RECT r, m;
+  GetWindowRect(w, &r);
+  MONITORINFO mi{sizeof mi};
+  if (!GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+  m = mi.rcMonitor;
+  return r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+}
+
 bool Passthrough::line_up(HWND target, float u, float v, bool hole) {
   if (!IsWindow(target) || IsIconic(target)) return false;
   if (target_ && target_ != target) go_home(target_);
+  if (fullscreen(target)) {
+    // Left where it is; the room keeps the mouse and hands each event to the window itself, at (u, v).
+    close_hole();
+    target_ = target;
+    posted_ = true;
+    u_ = u, v_ = v;
+    return true;
+  }
+  posted_ = false;
   POINT c;
   GetCursorPos(&c);
   RECT frame = frame_bounds(target);
@@ -63,6 +85,7 @@ void Passthrough::close_hole() {
 
 void Passthrough::close() {
   close_hole();
+  posted_ = false;
   if (target_) go_home(target_);
   target_ = nullptr;
 }
@@ -107,7 +130,30 @@ void Passthrough::all_home(const std::vector<HWND>& keep) {
   for (HWND w : going) go_home(w);
 }
 
+// The point (u, v) of the posted-to window: in its client area, and on the screen.
+static void posted_point(HWND w, float u, float v, POINT& client, POINT& screen) {
+  screen = uv_to_screen(w, u, v);
+  client = screen;
+  ScreenToClient(w, &client);
+}
+static WPARAM held_keys() {
+  WPARAM k = 0;
+  if (GetKeyState(VK_LBUTTON) & 0x8000) k |= MK_LBUTTON;
+  if (GetKeyState(VK_RBUTTON) & 0x8000) k |= MK_RBUTTON;
+  if (GetKeyState(VK_MBUTTON) & 0x8000) k |= MK_MBUTTON;
+  if (GetKeyState(VK_SHIFT) & 0x8000) k |= MK_SHIFT;
+  if (GetKeyState(VK_CONTROL) & 0x8000) k |= MK_CONTROL;
+  return k;
+}
+
 void Passthrough::send_move() {
+  if (posted_) {
+    if (!IsWindow(target_)) return;
+    POINT cl, sc;
+    posted_point(target_, u_, v_, cl, sc);
+    PostMessageW(target_, WM_MOUSEMOVE, held_keys(), MAKELPARAM(cl.x, cl.y));
+    return;
+  }
   POINT c;
   GetCursorPos(&c);
   int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -121,6 +167,21 @@ void Passthrough::send_move() {
 }
 
 void Passthrough::send_button(UINT msg) {
+  if (posted_) {
+    if (!IsWindow(target_)) return;
+    POINT cl, sc;
+    posted_point(target_, u_, v_, cl, sc);
+    WPARAM k = held_keys();
+    // The button as it is now: down for a press, up for a release (GetKeyState already says so).
+    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+      // A press gives the window the keyboard (Esc out of fullscreen, space to pause); the room just had the
+      // click, so Windows lets it hand the focus on.
+      if (GetForegroundWindow() != target_) SetForegroundWindow(target_);
+    }
+    PostMessageW(target_, WM_MOUSEMOVE, k, MAKELPARAM(cl.x, cl.y));
+    PostMessageW(target_, msg, k, MAKELPARAM(cl.x, cl.y));
+    return;
+  }
   INPUT in{};
   in.type = INPUT_MOUSE;
   switch (msg) {
@@ -136,6 +197,14 @@ void Passthrough::send_button(UINT msg) {
 }
 
 void Passthrough::send_wheel(int delta, bool horizontal) {
+  if (posted_) {
+    if (!IsWindow(target_)) return;
+    POINT cl, sc;
+    posted_point(target_, u_, v_, cl, sc);
+    PostMessageW(target_, horizontal ? WM_MOUSEHWHEEL : WM_MOUSEWHEEL, MAKEWPARAM(held_keys(), WORD(SHORT(delta))),
+                 MAKELPARAM(sc.x, sc.y));
+    return;
+  }
   INPUT in{};
   in.type = INPUT_MOUSE;
   in.mi.mouseData = DWORD(delta);
