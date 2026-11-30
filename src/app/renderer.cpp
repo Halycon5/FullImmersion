@@ -392,6 +392,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   ctx_->Draw(3, 0);
 
   if (has_scene()) draw_scene(v.pos);
+  if (body_shown_ && body_ready_) draw_body();
   ctx_->OMSetDepthStencilState(ds_test_.get(), 0);  // beams and panels: hidden behind walls, never hiding them
 
   auto put = [&](const ItemCB& ic) {
@@ -607,6 +608,7 @@ void Renderer::draw_scene(Vec3 eye) {
     ctx_->PSSetShaderResources(1, 1, &d.srv);
     ctx_->DrawIndexed(d.count, d.first, 0);
   }
+  memcpy(scene_cb_, cb, sizeof cb);
   ID3D11ShaderResourceView* none = nullptr;
   ctx_->PSSetShaderResources(1, 1, &none);
   ctx_->IASetInputLayout(nullptr);
@@ -675,6 +677,72 @@ std::array<float, 3> Renderer::average_colour(const std::wstring& asset_dir, con
   texture(asset_dir, name, miss);
   auto it = averages_.find(name);
   return it == averages_.end() ? std::array<float, 3>{0.5f, 0.5f, 0.5f} : it->second;
+}
+
+void Renderer::set_body(const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
+                        const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices) {
+  body_vb_ = nullptr, body_ib_ = nullptr;
+  body_ready_ = false;
+  body_colours_ = colours;
+  body_ranges_ = ranges;
+  if (!indices || indices->empty() || !vertices) return;
+  D3D11_BUFFER_DESC bd{};
+  bd.Usage = D3D11_USAGE_IMMUTABLE;
+  bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+  bd.ByteWidth = UINT(indices->size() * 4);
+  D3D11_SUBRESOURCE_DATA sd{indices->data()};
+  winrt::check_hresult(device_->CreateBuffer(&bd, &sd, body_ib_.put()));
+  bd.Usage = D3D11_USAGE_DYNAMIC;
+  bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  bd.ByteWidth = UINT(vertices * sizeof(SceneVertex));
+  winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, body_vb_.put()));
+}
+
+void Renderer::update_body(const std::vector<SceneVertex>& v) {
+  if (!body_vb_ || v.empty()) return;
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(ctx_->Map(body_vb_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+  memcpy(m.pData, v.data(), v.size() * sizeof(SceneVertex));
+  ctx_->Unmap(body_vb_.get(), 0);
+  body_ready_ = true;
+}
+
+void Renderer::draw_body() {
+  UINT stride = sizeof(SceneVertex), offset = 0;
+  ID3D11Buffer* vb = body_vb_.get();
+  ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+  ctx_->IASetIndexBuffer(body_ib_.get(), DXGI_FORMAT_R32_UINT, 0);
+  ctx_->IASetInputLayout(scene_layout_.get());
+  ctx_->VSSetShader(vs_scene_.get(), nullptr, 0);
+  ctx_->PSSetShader(ps_scene_.get(), nullptr, 0);
+  ctx_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+  ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
+  float cb[4 * 23];
+  memcpy(cb, scene_cb_, sizeof cb);
+  if (!has_scene()) {  // the plain grid: a soft light from all round, no haze
+    memset(cb, 0, sizeof cb);
+    cb[0] = 0.55f, cb[1] = 0.55f, cb[2] = 0.6f, cb[4] = 0.25f, cb[5] = 0.25f, cb[6] = 0.28f;
+    cb[8] = 0.3f, cb[9] = 0.8f, cb[10] = 0.5f, cb[12] = 0.4f, cb[13] = 0.4f, cb[14] = 0.4f;
+  }
+  bool miss = false;
+  ID3D11ShaderResourceView* white = texture(L"", "white", miss);
+  ctx_->PSSetShaderResources(1, 1, &white);
+  for (size_t i = 0; i < body_ranges_.size(); ++i) {
+    float* t = &cb[20 + 64];
+    const auto& c = body_colours_[i];
+    t[0] = c[0], t[1] = c[1], t[2] = c[2], t[3] = 1, t[4] = 0, t[5] = t[6] = t[7] = 0;
+    D3D11_MAPPED_SUBRESOURCE m;
+    ctx_->Map(cb_scene_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    memcpy(m.pData, cb, sizeof cb);
+    ctx_->Unmap(cb_scene_.get(), 0);
+    ctx_->DrawIndexed(body_ranges_[i].second, body_ranges_[i].first, 0);
+  }
+  ID3D11ShaderResourceView* none = nullptr;
+  ctx_->PSSetShaderResources(1, 1, &none);
+  ctx_->IASetInputLayout(nullptr);
+  ID3D11Buffer* nb = nullptr;
+  ctx_->IASetVertexBuffers(0, 1, &nb, &stride, &offset);
 }
 
 }  // namespace fi

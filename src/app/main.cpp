@@ -30,6 +30,8 @@
 #include "app/renderer.h"
 #include "app/xr.h"
 #include "core/map.h"
+#include "core/body.h"
+#include <mmsystem.h>
 #include "common/capture.h"
 #include "common/input.h"
 #include <set>
@@ -141,6 +143,14 @@ struct App {
   Collider collider;          // the map's floors and walls (empty in the apartment: it has walk bounds)
   bool headless = false;      // --headless: no window shown, nothing saved; for agents' pictures (/look)
   double quit_at = 0;
+  // Your body, and how you see it: from its eyes, or (V) from behind.
+  Body body;
+  bool third_person = false, v_was_down = false;
+  Vec3 last_feet;
+  bool have_feet = false;
+  float body_speed = 0;
+  std::vector<std::string> steps_of[7];  // footstep sounds (WAV files' bytes), by StepKind
+  int step_turn = 0;
   std::optional<std::array<float, 4>> spawn_at;  // --spawn x y z yaw: overrides map\\spawn.txt (for trying places)
   Rig rig;                    // the headset's play space in the room
   bool snap_ready = true;     // the right stick has come back to the middle since the last turn
@@ -299,7 +309,7 @@ struct App {
     return local.x >= 0 && local.y >= 0 && local.x < (LONG)renderer.width() && local.y < (LONG)renderer.height();
   }
   std::optional<Hit> pick_at(POINT local) {
-    return room.pick(renderer.ray_through(room.camera, float(local.x), float(local.y)));
+    return room.pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)));
   }
   bool on_live_picture(const std::optional<Hit>& h) {
     return h && !h->handle && room.panels[h->panel].window && picture_of(room.panels[h->panel]);
@@ -320,7 +330,7 @@ struct App {
         } else if (drag == Drag::Move && drag_panel >= 0 && drag_panel < (int)room.panels.size()) {
           Panel& p = room.panels[drag_panel];
           float yaw, h;
-          Room::place_on_ray(renderer.ray_through(room.camera, float(local.x), float(local.y)), p.anchor, p.distance, yaw, h);
+          Room::place_on_ray(renderer.ray_through(view_cam(), float(local.x), float(local.y)), p.anchor, p.distance, yaw, h);
           p.yaw = yaw + drag_dyaw;
           p.height = h + drag_dh;
         } else if (drag == Drag::Walk) {  // like a stick: up walks ahead
@@ -365,7 +375,7 @@ struct App {
         if (hit && (hit->handle || title)) {
           SetCapture(hwnd);
           drag_from = local;
-          start_carry(hit->panel, renderer.ray_through(room.camera, float(local.x), float(local.y)));
+          start_carry(hit->panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
           break;
         }
         if (!hit) take_keys();
@@ -519,7 +529,7 @@ struct App {
   }
   // Where a pixel's ray meets the floor, if it does (looking down at it, not too far off).
   std::optional<Vec3> floor_at(POINT local) {
-    Ray r = renderer.ray_through(room.camera, float(local.x), float(local.y));
+    Ray r = renderer.ray_through(view_cam(), float(local.x), float(local.y));
     float fy = renderer.has_scene() ? room.camera.pos.y - eye_height() : -1.2f;  // the floor you stand on
     if (r.dir.y > -0.05f) return std::nullopt;
     float t = (fy - r.origin.y) / r.dir.y;
@@ -753,7 +763,7 @@ struct App {
       return it == req.query.end() || it->second.empty() ? fallback : std::atof(it->second.c_str());
     };
     UINT w = UINT(std::clamp(q("w", 1280), 64.0, 2560.0)), h = UINT(std::clamp(q("h", 720), 64.0, 2560.0));
-    Camera c = room.camera;
+    Camera c = view_cam();
     c.yaw = float(q("yaw", c.yaw * 180 / kPi) * kPi / 180);
     c.pitch = std::clamp(float(q("pitch", c.pitch * 180 / kPi) * kPi / 180), -1.5f, 1.5f);
     c.fov_y = std::clamp(float(q("fov", 70) * kPi / 180), 0.2f, 2.6f);
@@ -959,6 +969,12 @@ struct App {
       room.camera.yaw = std::atan2(fwd.x, -fwd.z);  // so a new panel goes where you look
       room.camera.pitch = std::asin(std::clamp(fwd.y, -1.0f, 1.0f));
       room.camera.pos = {head.position.x, rig.pos.y, head.position.z};
+      {
+        Vec3 ahead{fwd.x, 0, fwd.z};
+        ahead = length(ahead) > 1e-3f ? normalize(ahead) : Vec3{0, 0, -1};
+        move_body(Vec3{head.position.x, rig.pos.y + xr->floor_y(), head.position.z} - ahead * 0.12f, room.camera.yaw,
+                  f.dt, true);
+      }
       for (int i = 0; i < 2; ++i) vr_hand(i, f.hands[i], f.dt);
       vr_move(f);
       std::vector<HWND> keep;  // windows a hand is on or holds stay lined up; the rest go home
@@ -1066,6 +1082,8 @@ struct App {
   void frame() {
     if (vr) return vr_frame();
     if (headless) {  // only agents' requests and their pictures
+      Vec3 ahead{std::sin(room.camera.yaw), 0, -std::cos(room.camera.yaw)};
+      move_body(room.camera.pos + Vec3{0, floor_here(), 0} - ahead * 0.1f, room.camera.yaw, 0, !third_person);
       agents_frame();
       if (now_ms() > quit_at) running = false;
       Sleep(15);
@@ -1074,6 +1092,10 @@ struct App {
     double t_now = now_ms();
     float dt = last_frame_ms > 0 ? float(std::min(100.0, t_now - last_frame_ms) / 1000.0) : 0.0f;
     last_frame_ms = t_now;
+    {
+      Vec3 ahead{std::sin(room.camera.yaw), 0, -std::cos(room.camera.yaw)};
+      move_body(room.camera.pos + Vec3{0, floor_here(), 0} - ahead * 0.1f, room.camera.yaw, dt, !third_person);
+    }
     if (walk_to) {  // gliding to a spot on the floor
       Vec3 d = *walk_to - room.camera.pos;
       d.y = 0;
@@ -1098,6 +1120,12 @@ struct App {
       float ahead = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
       float side = float(key('D')) - float(key('A'));
       float turn = float(key(VK_RIGHT) || key('E')) - float(key(VK_LEFT) || key('Q'));
+      bool v = key('V');
+      if (v && !v_was_down) {  // V: see yourself from behind, and back
+        third_person = !third_person;
+        touch();
+      }
+      v_was_down = v;
       float speed = key(VK_SHIFT) ? 4.5f : 1.8f;
       if (ahead != 0 || side != 0) walk_by(ahead * speed * dt, side * speed * dt);
       if (turn != 0) {
@@ -1125,12 +1153,93 @@ struct App {
     }
     if (visible) {
       add_extras(draws);
-      renderer.draw(room.camera, draws, agent_beams);
+      renderer.draw(view_cam(), draws, agent_beams);
       renderer.present();
     } else {
       Sleep(16);
     }
     if (dirty && now_ms() - dirty_at > 800) save();
+  }
+
+  // --- your body ---
+  void load_body() {
+    std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
+    std::ifstream f(root + L"\\body\\body.fibody", std::ios::binary);
+    if (!f) {
+      logf("no body (assets\\body\\body.fibody): make one with tools\\vrm_to_fibody.py");
+      return;
+    }
+    std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    BodyModel m;
+    std::string err;
+    if (!m.read(bytes, err)) {
+      logf("body: %s", err.c_str());
+      return;
+    }
+    std::vector<std::array<float, 4>> colours;
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    for (auto& b : m.batches) {
+      colours.push_back({b.rgba[0], b.rgba[1], b.rgba[2], b.rgba[3]});
+      ranges.push_back({b.first, b.count});
+    }
+    renderer.set_body(&m.indices, colours, ranges, m.vertices.size());
+    logf("body: %zu joints, %zu vertices, %zu triangles", m.joints.size(), m.vertices.size(), m.indices.size() / 3);
+    body.set_model(std::move(m));
+    const char* kinds[7] = {"concrete", "metal", "wood", "glass", "soft", "soft", "stone"};
+    int loaded = 0;
+    for (int k = 0; k < 7; ++k)
+      for (int n = 1; n <= 5; ++n) {
+        std::ifstream w(root + L"\\sounds\\steps\\" + widen(kinds[k]) + L"-step-" + std::to_wstring(n) + L".wav",
+                        std::ios::binary);
+        if (!w) continue;
+        steps_of[k].emplace_back((std::istreambuf_iterator<char>(w)), std::istreambuf_iterator<char>());
+        ++loaded;
+      }
+    logf("footsteps: %d sounds", loaded);
+  }
+  // Pose it where you stand, facing as you do; a footstep for each foot that lands.
+  void move_body(Vec3 feet, float yaw, float dt, bool first_person) {
+    if (!body.loaded()) return;
+    float moved = have_feet ? length(Vec3{feet.x - last_feet.x, 0, feet.z - last_feet.z}) : 0;
+    if (moved > 2) moved = 0;  // a jump (back to the desk): not a walk
+    last_feet = feet, have_feet = true;
+    if (dt > 0) body_speed += (moved / dt - body_speed) * std::min(1.0f, dt * 10);
+    BodyPose p;
+    p.feet = feet;
+    p.yaw = yaw;
+    p.speed = body_speed;
+    p.dt = dt;
+    p.first_person = first_person;
+    int steps = body.update(p);
+    renderer.update_body(body.vertices());
+    renderer.show_body(true);
+    if (steps > 0 && !headless) {
+      StepKind k = collider.empty() ? StepKind::Concrete : collider.floor_kind(feet.x, feet.z, feet.y + 0.5f, 1.5f);
+      auto& set = steps_of[int(k)].empty() ? steps_of[0] : steps_of[int(k)];
+      if (!set.empty())
+        PlaySoundA(set[step_turn++ % set.size()].data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    }
+  }
+  // Where the picture is seen from: your eyes, or a little behind and above you.
+  Camera view_cam() const {
+    Camera c = room.camera;
+    if (!third_person || vr) return c;
+    Vec3 back{-std::sin(c.yaw), 0, std::cos(c.yaw)};
+    Vec3 want = c.pos + back * 2.4f + Vec3{0, 0.35f, 0};
+    // Not through a wall: as far back as there's room.
+    if (!collider.empty() && collider.blocked({c.pos.x, c.pos.y, c.pos.z}, want, 0.3f)) {
+      for (float d = 2.2f; d > 0.4f; d -= 0.2f) {
+        Vec3 w = c.pos + back * d + Vec3{0, 0.35f * d / 2.4f, 0};
+        if (!collider.blocked(c.pos, w, 0.3f)) {
+          want = w;
+          break;
+        }
+        want = c.pos + back * 0.4f;
+      }
+    }
+    c.pos = want;
+    c.pitch -= 0.12f;
+    return c;
   }
 
   void take_keys() {  // a click on the room's empty space: the keyboard comes to it, for walking
@@ -1197,6 +1306,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
       double secs = 120;
       if (i + 1 < argc && std::iswdigit(argv[i + 1][0])) secs = _wtof(argv[++i]);
       app.quit_at = now_ms() + secs * 1000;
+    } else if (a == L"--third-person") {
+      app.third_person = true;
     } else if (a == L"--spawn" && i + 4 < argc) {
       app.spawn_at = std::array<float, 4>{float(_wtof(argv[i + 1])), float(_wtof(argv[i + 2])),
                                           float(_wtof(argv[i + 3])), float(_wtof(argv[i + 4]))};
@@ -1284,6 +1395,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.asset_dir = find_assets();
   if (app.asset_dir.empty()) logf("no assets\\city8 folder found by the exe: the scene's textures are grey");
   app.apply_scene(app.floor_here());
+  app.load_body();
   if (app.collider.empty()) app.keep_in_room(app.room.camera.pos);
   if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
   else reattach(app.room.panels, app.open_windows());

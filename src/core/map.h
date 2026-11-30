@@ -35,6 +35,10 @@ void dress_map(Scene& s, const std::set<std::string>& have);  // looks for every
 void light_from_signs(Scene& s, const std::function<std::array<float, 3>(const std::string&)>& colour_of,
                       float cell = 4.0f);
 
+// What a floor sounds like underfoot.
+enum class StepKind { Concrete, Metal, Wood, Glass, Soft, Dirt, Stone };
+StepKind step_kind(const std::string& material);  // from a material's name ("woodfloor001a": Wood)
+
 // The floor and walls, for walking. Built once from the scene's triangles.
 class Collider {
  public:
@@ -42,6 +46,7 @@ class Collider {
   bool empty() const { return tris_.empty(); }
   // The highest floor at (x, z) no higher than `top`. False if there's none within `depth` below it.
   bool ground(float x, float z, float top, float depth, float& y) const;
+  StepKind floor_kind(float x, float z, float top, float depth) const;  // what that floor is made of
   // True if a wall is between `a` and `b` (a line at one height), with `radius` to spare.
   bool blocked(Vec3 a, Vec3 b, float radius) const;
   // Walk from `feet` by (dx, dz): sliding along walls, up steps of `step` at most, never off an edge higher
@@ -51,6 +56,7 @@ class Collider {
  private:
   struct Tri {
     Vec3 a, b, c, n;
+    StepKind kind = StepKind::Concrete;
   };
   std::vector<Tri> tris_;
   float x0_ = 0, z0_ = 0, cell_ = 2;

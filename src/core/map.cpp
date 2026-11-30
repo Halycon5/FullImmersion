@@ -79,6 +79,7 @@ bool read_fisc(const std::string& b, Scene& s, std::string& err) {
       return false;
     }
     batch.texture.assign(b.data() + at, len);
+    batch.material = batch.texture;
     at += len;
     if (uint64_t(batch.first) + batch.count > ni) {
       err = "a .fisc batch out of range";
@@ -261,7 +262,7 @@ void Collider::build(const Scene& s) {
         const SceneVertex& v = s.vertices[s.indices[k]];
         return Vec3{v.px, v.py, v.pz};
       };
-      Tri t{P(i), P(i + 1), P(i + 2), {}};
+      Tri t{P(i), P(i + 1), P(i + 2), {}, step_kind(b.material.empty() ? b.texture : b.material)};
       t.n = normalize(cross3(t.b - t.a, t.c - t.a));
       tris_.push_back(t);
       for (Vec3 p : {t.a, t.b, t.c}) lo_x = std::min(lo_x, p.x), hi_x = std::max(hi_x, p.x), lo_z = std::min(lo_z, p.z), hi_z = std::max(hi_z, p.z);
@@ -274,7 +275,7 @@ void Collider::build(const Scene& s) {
         const SceneVertex& v = s.vertices[s.indices[k]];
         return Vec3{v.px, v.py, v.pz};
       };
-      Tri t{P(i), P(i + 1), P(i + 2), {}};
+      Tri t{P(i), P(i + 1), P(i + 2), {}, StepKind::Glass};
       t.n = normalize(cross3(t.b - t.a, t.c - t.a));
       tris_.push_back(t);
     }
@@ -309,6 +310,38 @@ void Collider::cells(float xa, float za, float xb, float zb, std::vector<uint32_
     }
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+StepKind step_kind(const std::string& material) {
+  auto has = [&](const char* k) { return material.find(k) != std::string::npos; };
+  if (has("glass")) return StepKind::Glass;
+  if (has("metal") || has("citadel") || has("grate") || has("train") || has("combine") || has("hull") ||
+      has("vent") || has("pipe") || has("rail"))
+    return StepKind::Metal;
+  if (has("wood") || has("plank") || has("shelf")) return StepKind::Wood;
+  if (has("carpet") || has("rug") || has("runner")) return StepKind::Soft;
+  if (has("grass") || has("dirt") || has("mud") || has("gravel") || has("debris") || has("rubble") || has("ash") ||
+      has("blend") || has("forest") || has("sand"))
+    return StepKind::Dirt;
+  if (has("rock") || has("stone") || has("cliff") || has("brick")) return StepKind::Stone;
+  return StepKind::Concrete;
+}
+
+StepKind Collider::floor_kind(float x, float z, float top, float depth) const {
+  std::vector<uint32_t> near;
+  cells(x, z, x, z, near);
+  float best = -1e9f;
+  StepKind kind = StepKind::Concrete;
+  Vec3 o{x, top, z}, d{0, -depth, 0};
+  for (uint32_t k : near) {
+    const Tri& t = tris_[k];
+    if (std::fabs(t.n.y) < 0.5f) continue;
+    float u = hit(o, d, t.a, t.b, t.c);
+    if (u < 0 || u > 1) continue;
+    float h = top - u * depth;
+    if (h > best) best = h, kind = t.kind;
+  }
+  return kind;
 }
 
 bool Collider::ground(float x, float z, float top, float depth, float& y) const {

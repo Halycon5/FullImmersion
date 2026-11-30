@@ -26,6 +26,7 @@ struct SceneBatch {  // one texture's triangles
   float tint[3] = {1, 1, 1};
   float strength = 1;  // for Glow and Add: how bright
   uint32_t first = 0, count = 0;  // indices
+  std::string material;  // what it's made of (a map's own material name), for footsteps; may be empty
 };
 
 struct SceneLight {

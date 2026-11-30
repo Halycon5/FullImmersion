@@ -62,6 +62,11 @@ class Renderer {
   // loaded once and kept; a missing one is drawn grey. Returns how many textures were missing.
   int set_scene(const Scene* scene, const std::wstring& asset_dir);
   bool has_scene() const { return scene_indices_ > 0; }
+  // Your body: its triangles and colours once (null takes it away), then its skinned vertices each frame.
+  void set_body(const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
+                const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices);
+  void update_body(const std::vector<SceneVertex>& vertices);
+  void show_body(bool on) { body_shown_ = on; }
   // A texture's average colour (linear, 0..1), loading it if it isn't yet: what a sign would light round it with.
   std::array<float, 3> average_colour(const std::wstring& asset_dir, const std::string& name);
   // A picture copied (and scaled) into any target: a window into its quad layer's swapchain.
@@ -71,6 +76,7 @@ class Renderer {
   void make_targets();
   void draw_beams(const std::vector<Beam>& beams, bool behind);
   void draw_scene(Vec3 eye);
+  void draw_body();
   ID3D11DepthStencilView* depth_for(UINT w, UINT h);
   ID3D11ShaderResourceView* texture(const std::wstring& dir, const std::string& name, bool& missing);
   struct Depth {
@@ -96,6 +102,11 @@ class Renderer {
   UINT scene_indices_ = 0;
   float scene_lights_[20 + 8 * 8] = {};  // SceneCB up to the tint: ambient, ground, moon, haze, then the lights
   int scene_light_count_ = 0;
+  winrt::com_ptr<ID3D11Buffer> body_vb_, body_ib_;
+  std::vector<std::array<float, 4>> body_colours_;
+  std::vector<std::pair<uint32_t, uint32_t>> body_ranges_;
+  bool body_shown_ = false, body_ready_ = false;
+  float scene_cb_[4 * 23] = {};  // the lights as last drawn with (the body is lit the same)
   std::vector<SceneLight> all_lights_;           // the scene's, the nearest 8 drawn with
   std::map<std::string, std::array<float, 3>> averages_;  // each texture's average colour
   winrt::com_ptr<ID3D11Device> device_;

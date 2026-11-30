@@ -4,6 +4,7 @@
 #include "core/room.h"
 #include "core/scene.h"
 #include "core/map.h"
+#include "core/body.h"
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -156,6 +157,75 @@ static void test_open_anywhere() {
   Room back;
   room.panels[0].exe = "x.exe";
   CHECK(back.from_json(room.to_json()) && back.panels.size() == 1 && length(back.panels[0].centre() - c) < 1e-3f);
+}
+
+// A two-bone body as the converter writes it: hips at 1 m, a head 0.6 m above; a vertex on each.
+static std::string tiny_fibody() {
+  std::string b = "FIBD";
+  auto u32 = [&](uint32_t v) { b.append((const char*)&v, 4); };
+  auto f32 = [&](float v) { b.append((const char*)&v, 4); };
+  u32(1), u32(2), u32(2), u32(3), u32(1);
+  auto joint = [&](int parent, float ty, float wy, const char* name) {
+    int32_t p = parent;
+    b.append((const char*)&p, 4);
+    float trs[10] = {0, ty, 0, 0, 0, 0, 1, 1, 1, 1};
+    for (float f : trs) f32(f);
+    float ib[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -wy, 0, 1};
+    for (float f : ib) f32(f);
+    uint16_t n = uint16_t(std::strlen(name));
+    b.append((const char*)&n, 2);
+    b += name;
+  };
+  joint(-1, 1.0f, 1.0f, "hips");
+  joint(0, 0.6f, 1.6f, "head");
+  auto vert = [&](float x, float y, float z, uint16_t j) {
+    float f[8] = {x, y, z, 0, 0, 1, 0, 0};
+    for (float v : f) f32(v);
+    uint16_t js[4] = {j, 0, 0, 0};
+    b.append((const char*)js, 8);
+    float w[4] = {1, 0, 0, 0};
+    for (float v : w) f32(v);
+  };
+  vert(0, 1.0f, 0.2f, 0);  // on the hips, a little ahead (the model faces +z)
+  vert(0, 1.7f, 0, 1);     // on the head
+  u32(0), u32(1), u32(0);
+  u32(0), u32(3);
+  float rgba[4] = {1, 1, 1, 1};
+  for (float f : rgba) f32(f);
+  uint16_t n = 4;
+  b.append((const char*)&n, 2);
+  b += "core";
+  return b;
+}
+
+static void test_body() {
+  BodyModel m;
+  std::string err;
+  CHECK(m.read(tiny_fibody(), err));
+  CHECK(m.bone("head") == 1 && m.bone("tail") == -1);
+  CHECK(!BodyModel{}.read("FIBD", err));
+  Body body;
+  body.set_model(m);
+  BodyPose p;
+  p.feet = {3, -1.6f, 4};
+  p.yaw = kPi / 2;  // facing +x
+  p.first_person = false;
+  body.update(p);
+  const auto& v = body.vertices();
+  // Its front is where you face, its feet where yours are.
+  CHECK(near(v[0].px, 3.2f) && near(v[0].py, -0.6f) && near(v[0].pz, 4));
+  CHECK(near(v[1].py, 0.1f));
+  CHECK(v[0].nx > 0.99f);
+  // In first person the head folds away into the neck.
+  p.first_person = true;
+  body.update(p);
+  CHECK(near(body.vertices()[1].py, -0.6f + 0.6f, 0.01f));
+  // Walking at 1.4 m/s for 10 s lands a foot every step: about 1.4 * 10 / 0.7 of them.
+  p.speed = 1.4f;
+  p.dt = 1.0f / 60;
+  int steps = 0;
+  for (int i = 0; i < 600; ++i) steps += body.update(p);
+  CHECK(steps >= 17 && steps <= 23);
 }
 
 static void test_json_round_trip() {
@@ -394,6 +464,8 @@ static void test_map() {
   float y = -9;
   CHECK(c.ground(0, 0, 1, 5, y) && near(y, 0));
   CHECK(c.ground(0, 4, 1, 5, y) && near(y, 0.3f));  // the step's top, the highest floor under you
+  CHECK(c.floor_kind(0, 4, 1, 5) == StepKind::Wood && c.floor_kind(0, 0, 1, 5) == StepKind::Concrete);
+  CHECK(step_kind("citadel_metalwall077a") == StepKind::Metal && step_kind("blendgrassdirt01") == StepKind::Dirt);
   CHECK(c.blocked({1, 1, 0}, {3, 1, 0}, 0.25f));
   CHECK(!c.blocked({-1, 1, 0}, {1, 1, 0}, 0.25f));
   Vec3 f = c.walk({1.5f, 0, 0}, 1.0f, 0.2f);  // into the wall: slides along it
@@ -433,6 +505,7 @@ int main() {
   test_place_from_a_hand();
   test_place_new_steps_aside();
   test_open_anywhere();
+  test_body();
   test_json_round_trip();
   test_json_rejects();
   test_reattach();
