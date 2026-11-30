@@ -83,7 +83,7 @@ RemoteHit remote_hit(float u, float v) {
   return h;
 }
 
-std::string clock_text(double seconds) {
+std::string media_clock_text(double seconds) {
   long t = seconds < 0 ? 0 : long(seconds + 0.5);
   char buf[32];
   if (t >= 3600) std::snprintf(buf, sizeof buf, "%ld:%02ld:%02ld", t / 3600, (t / 60) % 60, t % 60);

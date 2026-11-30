@@ -218,7 +218,7 @@ void Tv::draw_remote() {
   if (m.duration > 0) pos = std::min(pos, m.duration);
   std::string title = m.title.empty() ? exe_hint(m.app) : m.title;
   if (!m.artist.empty()) title += "  \xC2\xB7  " + m.artist;  // a middle dot
-  std::string times = m.duration > 0 && pos >= 0 ? clock_text(pos) + " / " + clock_text(m.duration) : "";
+  std::string times = m.duration > 0 && pos >= 0 ? media_clock_text(pos) + " / " + media_clock_text(m.duration) : "";
   std::string key = title + "|" + times + "|" + (playing ? "1" : "0") + "|" + std::to_string(int(hovered_)) + "|" +
                     std::to_string(m.duration > 0 ? int(pos * 4) : -1);  // the bar moves in quarter seconds
   if (key == remote_drawn_ && remote_srv_) return;
@@ -249,11 +249,11 @@ void Tv::draw_remote() {
   fill(0, 0, W, 4, RGB(192, 140, 255));  // a neon edge along the top
   SetBkMode(dc, TRANSPARENT);
   HFONT bold = CreateFontW(-40, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-  HFONT small = CreateFontW(-32, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+  HFONT subfont = CreateFontW(-32, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
   HFONT icons = CreateFontW(-58, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
                             L"Segoe MDL2 Assets");
   // The title, and the time on the right.
-  SelectObject(dc, small);
+  SelectObject(dc, subfont);
   std::wstring wt = widen(times);
   RECT tr{40, 18, W - 40, 72};
   SetTextColor(dc, RGB(190, 180, 210));
@@ -293,7 +293,7 @@ void Tv::draw_remote() {
   SelectObject(dc, old);
   DeleteObject(bmp);
   DeleteObject(bold);
-  DeleteObject(small);
+  DeleteObject(subfont);
   DeleteObject(icons);
   DeleteDC(dc);
 

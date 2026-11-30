@@ -223,7 +223,7 @@ static void test_remote() {
   RemoteHit h = at(x0 + (x1 - x0) / 4, (y0 + y1) / 2);
   CHECK(h.part == RemoteHit::Part::Progress && near(h.fraction, 0.25f, 0.01f));
   CHECK(at(x1 + 20, (y0 + y1) / 2).part == RemoteHit::Part::None);
-  CHECK(clock_text(75) == "1:15" && clock_text(3725) == "1:02:05" && clock_text(-3) == "0:00" && clock_text(0.4) == "0:00");
+  CHECK(media_clock_text(75) == "1:15" && media_clock_text(3725) == "1:02:05" && media_clock_text(-3) == "0:00" && media_clock_text(0.4) == "0:00");
 }
 
 int main() {

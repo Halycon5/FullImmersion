@@ -49,7 +49,7 @@ RemoteHit remote_hit(float u, float v);
 // order, from Previous), and the bar.
 void remote_button_rect(int i, int& x0, int& y0, int& x1, int& y1);
 void remote_bar_rect(int& x0, int& y0, int& x1, int& y1);
-std::string clock_text(double seconds);  // 75 -> "1:15", 3725 -> "1:02:05"
+std::string media_clock_text(double seconds);  // 75 -> "1:15", 3725 -> "1:02:05"
 
 // The exe an app id most likely runs as, lower case without ".exe" ("Chrome" -> "chrome"). Empty if unknown.
 std::string exe_hint(const std::string& app);
