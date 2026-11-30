@@ -62,6 +62,10 @@ struct SophontBatch {
   std::string texture;  // its recipe's name ("body-camo"); empty: none, and the uvs are the model's own
   std::vector<uint8_t> pattern;
   int pattern_size = 0;
+  // Else the model's own picture for it (an avatar made with textures: a PNG or JPEG's bytes from inside the model,
+  // or a file), on the model's own uvs, times rgba. Neither: plain rgba.
+  std::vector<uint8_t> image;
+  std::string image_file;
 };
 
 class Sophont {

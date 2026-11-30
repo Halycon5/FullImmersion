@@ -73,6 +73,9 @@ class Renderer {
     // a pattern laid on it (SophontBatch's: sRGB RGBA8, pattern_size square, wrapping), times rgb; none: plain white
     std::vector<uint8_t> pattern;
     int pattern_size = 0;
+    // else its model's own picture (a PNG or JPEG's bytes, or a file), on its own UVs, times rgb
+    std::vector<uint8_t> image;
+    std::string image_file;
   };
   void set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<BodyRange>& ranges, size_t vertices);
   void update_body(int slot, const std::vector<SceneVertex>& vertices);
@@ -90,6 +93,8 @@ class Renderer {
   void draw_body(int slot);
   ID3D11DepthStencilView* depth_for(UINT w, UINT h);
   ID3D11ShaderResourceView* texture(const std::wstring& dir, const std::string& name, bool& missing);
+  winrt::com_ptr<ID3D11ShaderResourceView> upload_mipped(const std::vector<uint32_t>& px, UINT w, UINT h);
+  winrt::com_ptr<ID3D11ShaderResourceView> body_image(const std::vector<uint8_t>& bytes, const std::string& file);
   struct Depth {
     UINT w = 0, h = 0;
     winrt::com_ptr<ID3D11DepthStencilView> dsv;
@@ -118,6 +123,7 @@ class Renderer {
     winrt::com_ptr<ID3D11Buffer> vb, ib;
     std::vector<BodyRange> ranges;
     std::vector<winrt::com_ptr<ID3D11ShaderResourceView>> patterns;  // each range's, as sorted (null: none)
+    std::vector<winrt::com_ptr<ID3D11ShaderResourceView>> images;    // ... its picture's (null: none)
     bool shown = false, ready = false;
   } bodies_[kBodies];
   bool crosshair_ = false;

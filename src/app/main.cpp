@@ -1225,7 +1225,8 @@ struct App {
   // RZ Engine's folder: FI_RZ_ROOT, or the first line of %APPDATA%\FullImmersion\rz_root.txt, or where Milk keeps it.
   std::wstring rz_root() const {
     std::vector<std::wstring> tries;
-    if (const wchar_t* e = _wgetenv(L"FI_RZ_ROOT")) tries.push_back(e);
+    wchar_t env[MAX_PATH];
+    if (DWORD n = GetEnvironmentVariableW(L"FI_RZ_ROOT", env, MAX_PATH); n > 0 && n < MAX_PATH) tries.push_back(env);
     {
       std::wifstream f(data_dir() + L"\\rz_root.txt");
       std::wstring line;
@@ -1293,6 +1294,7 @@ struct App {
       if (b.glow) r.shade = Shade::Glow, r.strength = 2.0f;
       else if (b.rgba[3] < 0.99f) r.shade = Shade::Add, r.strength = b.rgba[3];  // glass: a sheen
       r.pattern = b.pattern, r.pattern_size = b.pattern_size;
+      r.image = b.image, r.image_file = b.image_file;
       ranges.push_back(r);
     }
     renderer.set_body(0, &body.indices(), ranges, body.vertex_count());

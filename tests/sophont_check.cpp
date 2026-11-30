@@ -110,6 +110,8 @@ int main(int argc, char** argv) {
   }
   SophontLook look;
   look.avatar_dir = dir;
+  // (what the RZ core has that another avatar needn't: ring eyes in its shapes, its many choices, its patterns)
+  const bool rzcore = std::string(dir).find("rzcore") != std::string::npos;
   if (argc > 2) read_rz_look(argv[2], &look);
   Sophont s;
   std::string err;
@@ -168,7 +170,7 @@ int main(int argc, char** argv) {
   std::printf("ring eyes: %.1f cm tall open, %.1f cm at their most shut; %.1f cm from its eyes' middle at most\n",
               100 * eye_tall, 100 * eye_shut, 100 * eye_off);
   CHECK(eye_tall > 0.01f && eye_tall < 0.05f);
-  CHECK(eye_shut < 0.4f * eye_tall);
+  if (rzcore) CHECK(eye_shut < 0.4f * eye_tall);
   CHECK(eye_off < 0.08f);
 
   // Seen out of: the head shrunk away, so nothing is left up at the eyes.
@@ -188,13 +190,15 @@ int main(int argc, char** argv) {
   auto cs = s.choices();
   std::printf("%zu choices, e.g. %s = %s\n", cs.size(), cs.empty() ? "-" : cs[0].name.c_str(),
               cs.empty() || cs[0].options.empty() ? "-" : cs[0].options[std::min<size_t>(cs[0].worn, cs[0].options.size() - 1)].c_str());
-  CHECK(cs.size() > 10);
+  if (rzcore) CHECK(cs.size() > 10);
 
   // Another Eye shape worn: a slit, much taller than it's wide (Round is as wide as it's tall).
   {
     SophontLook slit = look;
+    bool set = false;
     for (auto& c : slit.choices)
-      if (c.first == "Eye shape") c.second = 3;  // (avatar.txt's options: Round, Bean, Dot, Slit, ...)
+      if (c.first == "Eye shape") c.second = 3, set = true;  // (avatar.txt's options: Round, Bean, Dot, Slit, ...)
+    if (!set) slit.choices.emplace_back("Eye shape", 3);
     Sophont t;
     CHECK(t.load(slit, err, 1234));
     SophontMotion still;
@@ -209,8 +213,8 @@ int main(int argc, char** argv) {
       if (eye_glow(s, &w, &h, &mid) && h > round_h) round_w = w, round_h = h;
     }
     std::printf("eye shapes: Round %.1f x %.1f cm, Slit %.1f x %.1f cm\n", 100 * round_w, 100 * round_h, 100 * slit_w, 100 * slit_h);
-    CHECK(round_h < 1.5f * round_w && round_w < 1.5f * round_h);
-    CHECK(slit_h > 2.5f * slit_w);
+    if (rzcore) CHECK(round_h < 1.5f * round_w && round_w < 1.5f * round_h);
+    if (rzcore) CHECK(slit_h > 2.5f * slit_w);
   }
 
   // A look with patterns (its plates in camo, its core striped, its joints rusted): each worn baked, its triangles laid
@@ -246,7 +250,7 @@ int main(int argc, char** argv) {
       CHECK(hi - lo > 0.1f);
     }
     std::printf("patterned: %d batches; %zu vertices\n", patterned, p.vertex_count());
-    CHECK(patterned >= 2);
+    if (rzcore) CHECK(patterned >= 2);
     if (const char* dump = std::getenv("FI_DUMP")) write_ply(p, std::string(dump) + "_pattern", 0);
   }
   std::printf(failed ? "sophont: %d FAILED\n" : "sophont: all good\n", failed);

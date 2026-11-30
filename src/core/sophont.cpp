@@ -305,6 +305,10 @@ bool Sophont::load(SophontLook& look, std::string& err, uint32_t seed) {
       const float tint[3] = {tw.tint.x, tw.tint.y, tw.tint.z};  // (1 over its base: its base comes out as the colour)
       for (int k = 0; k < 3; ++k) b.rgba[k] = tw.own_colour ? b.rgba[k] * tint[k] : 1.0f;
     }
+    if (!pattern && key.kind == 0 && key.material >= 0 && key.material < (int)m.materials.size()) {
+      const rz::ModelMaterial& mm = m.materials[key.material];  // (its own picture: a VRM's skin, say)
+      b.image = mm.texture_data, b.image_file = mm.texture_file;
+    }
     if (key.kind == 1) b.glow = true, b.rgba[0] = eye[0], b.rgba[1] = eye[1], b.rgba[2] = eye[2], b.rgba[3] = 1;
     if (key.kind == 2) b.rgba[3] = std::min(b.rgba[3], 0.35f);
     d->batches.push_back(b);
