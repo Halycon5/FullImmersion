@@ -15,6 +15,9 @@ struct Panel {
   uint64_t window = 0;  // the real window's handle (HWND) as a number; 0 while not found
   std::string exe;      // e.g. "chrome.exe": how a panel finds its window again next time
   std::string title;
+  // A web page FullImmersion shows itself (a Claude artifact): its window is our own, and it's opened again from
+  // this rather than found among your windows. Empty for an ordinary pinned window.
+  std::string url;
   float yaw = 0;          // radians round you; 0 straight ahead, positive to the right
   float height = 0;       // metres, the panel's middle against your eyes
   float distance = 1.4f;  // metres from you
@@ -90,7 +93,8 @@ struct OpenWindow {
   uint64_t window = 0;
   std::string exe, title;
 };
-// For each panel with window == 0, picks an open window not already taken. Returns how many were found.
+// For each panel with window == 0 (but web pages', which FullImmersion opens itself), picks an open window not
+// already taken. Returns how many were found.
 // Panel `i`, if an edge of it is within `reach` (metres) of an edge of a panel facing the same way, beside it
 // or above or below: moved flush against that one, in its plane, lined up with it (tops, bottoms or middles
 // side by side; left edges, right edges or middles stacked) where those are within `reach` too. True if it

@@ -10,7 +10,7 @@ enable_testing()
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
             src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp
             src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp
-            src/core/tasks.cpp src/core/crowd.cpp)
+            src/core/tasks.cpp src/core/crowd.cpp src/core/artifacts.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_board_tests tests/test_boards.cpp)
@@ -55,6 +55,9 @@ endif()
 add_executable(fi_tv_tests tests/test_tv.cpp)
 target_link_libraries(fi_tv_tests PRIVATE fi_core)
 add_test(NAME tv COMMAND fi_tv_tests)
+add_executable(fi_artifact_tests tests/test_artifacts.cpp)
+target_link_libraries(fi_artifact_tests PRIVATE fi_core)
+add_test(NAME artifacts COMMAND fi_artifact_tests)
 
 if(NOT WIN32)
   message(STATUS "Not Windows: building the core and its tests only.")
@@ -71,6 +74,14 @@ set(BUILD_CONFORMANCE_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(OpenXR
   URL https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/release-1.1.43.tar.gz)
 FetchContent_MakeAvailable(OpenXR)
+
+# Edge WebView2's SDK (headers and its static loader), for web pages on panels (src/app/web_views.h). The browser
+# itself is Windows' own WebView2 Runtime.
+FetchContent_Declare(webview2
+  URL https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3351.48/microsoft.web.webview2.1.0.3351.48.nupkg
+  URL_HASH SHA256=ad98e9d951361e62b6edc137273ec1787242c5c28539c1a101f98a1e07d060f9
+  DOWNLOAD_NAME webview2.zip)
+FetchContent_MakeAvailable(webview2)
 
 # fi_common: window listing, capture (WGC), input into real windows, D3D11 helpers. No OpenXR here.
 add_library(fi_common STATIC
@@ -95,9 +106,11 @@ add_executable(FullImmersion WIN32
   src/app/shops_app.cpp
   src/app/boards_view.cpp
   src/app/tv.cpp
-  src/app/npcs.cpp)
+  src/app/npcs.cpp
+  src/app/web_views.cpp)
 target_link_libraries(FullImmersion PRIVATE fi_core fi_common openxr_loader d3dcompiler shell32 ole32 ws2_32 bcrypt winmm
-                      windowscodecs)
+                      windowscodecs version "${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib")
+target_include_directories(FullImmersion PRIVATE "${webview2_SOURCE_DIR}/build/native/include")
 
 # The room end to end with simulated hands (moves the real cursor: run it while nobody's at the PC).
 add_executable(e2e_m1 tests/e2e_m1.cpp)
