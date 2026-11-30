@@ -1530,6 +1530,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   }
   // A headless look round beside your own copy keeps its own log, and gives your agents' door back when it ends.
   g_log = _wfsopen((dir + (headless_run ? L"\\log_headless.txt" : L"\\log.txt")).c_str(), L"a", _SH_DENYWR);
+  // Another headless run holds that log: this one keeps its own, named for its process.
+  if (!g_log && headless_run)
+    g_log = _wfsopen((dir + L"\\log_headless_" + std::to_wstring(GetCurrentProcessId()) + L".txt").c_str(), L"a",
+                     _SH_DENYWR);
   std::string door_before;
   if (headless_run) {
     std::ifstream d(dir + L"\\agent_door.json", std::ios::binary);
