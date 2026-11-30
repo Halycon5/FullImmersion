@@ -1287,6 +1287,7 @@ struct App {
       for (int k = 0; k < 3; ++k) r.rgb[k] = b.rgba[k];
       if (b.glow) r.shade = Shade::Glow, r.strength = 2.0f;
       else if (b.rgba[3] < 0.99f) r.shade = Shade::Add, r.strength = b.rgba[3];  // glass: a sheen
+      r.pattern = b.pattern, r.pattern_size = b.pattern_size;
       ranges.push_back(r);
     }
     renderer.set_body(0, &body.indices(), ranges, body.vertex_count());

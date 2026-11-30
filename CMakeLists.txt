@@ -20,7 +20,7 @@ target_link_libraries(sophont_check PRIVATE fi_core)
 add_test(NAME sophont COMMAND sophont_check)
 
 # fi_rz: RZ Engine's sophont, vendored from Halycon5/RZ-Engine-Optimized (src/rz/VENDORED.md says which commit): the
-# avatar model and its looks (asset/), the body's procedural animation (game/), and what they stand on (core/). No GPU.
+# avatar model and its looks and the patterns they wear (asset/), the body's procedural animation (game/), and what they stand on (core/). No GPU.
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 FetchContent_Declare(ufbx
@@ -34,7 +34,7 @@ add_library(fi_rz STATIC
   src/rz/core/csg.cpp src/rz/core/json.cpp src/rz/core/jobs.cpp
   src/rz/asset/model.cpp src/rz/asset/model_bones.cpp src/rz/asset/model_gltf.cpp src/rz/asset/model_fbx.cpp
   src/rz/asset/avatar_choices.cpp src/rz/asset/avatar_cuts.cpp src/rz/asset/avatar_load.cpp src/rz/asset/avatar_pieces.cpp
-  src/rz/asset/body_parts.cpp
+  src/rz/asset/body_parts.cpp src/rz/asset/proc_texture.cpp src/rz/asset/proc_texture_maps.cpp
   src/rz/game/body_pose.cpp src/rz/game/gait.cpp src/rz/game/feet.cpp src/rz/game/spring_bones.cpp)
 target_include_directories(fi_rz PUBLIC src PRIVATE ${ufbx_SOURCE_DIR} ${cgltf_SOURCE_DIR})
 find_package(Threads REQUIRED)

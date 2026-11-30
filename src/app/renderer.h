@@ -70,6 +70,9 @@ class Renderer {
     float rgb[3] = {1, 1, 1};
     Shade shade = Shade::Lit;  // Glow: eyes; Add: glass, a sheen over what's behind it
     float strength = 1;
+    // a pattern laid on it (SophontBatch's: sRGB RGBA8, pattern_size square, wrapping), times rgb; none: plain white
+    std::vector<uint8_t> pattern;
+    int pattern_size = 0;
   };
   void set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<BodyRange>& ranges, size_t vertices);
   void update_body(int slot, const std::vector<SceneVertex>& vertices);
@@ -105,6 +108,7 @@ class Renderer {
   winrt::com_ptr<ID3D11VertexShader> vs_scene_;
   winrt::com_ptr<ID3D11PixelShader> ps_scene_;
   winrt::com_ptr<ID3D11SamplerState> wrap_;
+  winrt::com_ptr<ID3D11SamplerState> point_wrap_;  // bodies: their patterns' texels square and unblended, as RZ draws them
   winrt::com_ptr<ID3D11BlendState> add_;
   winrt::com_ptr<ID3D11DepthStencilState> ds_off_, ds_write_, ds_test_;
   UINT scene_indices_ = 0;
@@ -113,6 +117,7 @@ class Renderer {
   struct BodyDraw {
     winrt::com_ptr<ID3D11Buffer> vb, ib;
     std::vector<BodyRange> ranges;
+    std::vector<winrt::com_ptr<ID3D11ShaderResourceView>> patterns;  // each range's, as sorted (null: none)
     bool shown = false, ready = false;
   } bodies_[kBodies];
   bool crosshair_ = false;

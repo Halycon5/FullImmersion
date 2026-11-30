@@ -54,6 +54,14 @@ struct SophontBatch {
   float rgba[4] = {1, 1, 1, 1};
   bool glow = false;
   std::string material;
+  // The look's pattern on it, if it wears one (RZ's `pattern` choices: textures/<name>.txt, baked): size x size RGBA8,
+  // sRGB-encoded, rows from the top, wrapping, meant drawn with square unblended texels. Its vertices' uv already lay it
+  // on as RZ does (along each triangle's nearest axis at rest, its repeats per metre), and rgba is what it's multiplied
+  // by: the material's colour over the texture's base (its pattern's lights and darks over that colour), or white when
+  // it's painted on in its own.
+  std::string texture;  // its recipe's name ("body-camo"); empty: none, and the uvs are the model's own
+  std::vector<uint8_t> pattern;
+  int pattern_size = 0;
 };
 
 class Sophont {
