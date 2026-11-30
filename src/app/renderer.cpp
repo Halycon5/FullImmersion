@@ -339,7 +339,23 @@ void Renderer::draw(const Camera& cam, const std::vector<PanelDraw>& panels, con
 }
 
 void Renderer::draw_window(const View& v, const std::vector<PanelDraw>& panels, const std::vector<Beam>& beams) {
-  if (rtv_) draw_view(v, rtv_.get(), w_, h_, panels, beams);
+  if (!rtv_) return;
+  draw_view(v, rtv_.get(), w_, h_, panels, beams);
+  if (crosshair_) {  // the mouse is looking: a small dot where you're aiming
+    ID3D11RenderTargetView* rtv = rtv_.get();
+    ctx_->OMSetRenderTargets(1, &rtv, nullptr);
+    const float s = 9;
+    D3D11_VIEWPORT vp{float(w_) / 2 - s / 2, float(h_) / 2 - s / 2, s, s, 0, 1};
+    ctx_->RSSetViewports(1, &vp);
+    ctx_->RSSetState(raster_.get());
+    ctx_->OMSetBlendState(blend_.get(), nullptr, 0xffffffff);
+    ctx_->OMSetDepthStencilState(nullptr, 0);
+    ctx_->IASetInputLayout(nullptr);
+    ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx_->VSSetShader(vs_full_.get(), nullptr, 0);
+    ctx_->PSSetShader(ps_dot_.get(), nullptr, 0);
+    ctx_->Draw(3, 0);
+  }
 }
 
 void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UINT h,

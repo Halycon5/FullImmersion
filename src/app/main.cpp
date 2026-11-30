@@ -54,7 +54,7 @@ using namespace fi;
 
 namespace {
 
-constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2;
+constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
                kMenuSceneNone = 5, kMenuSceneFlat = 6;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
@@ -146,6 +146,7 @@ struct App {
   // Your body, and how you see it: from its eyes, or (V) from behind.
   Body body;
   bool third_person = false, v_was_down = false;
+  bool mouselook = false;  // Num-: the cursor is locked away and the mouse turns your head
   Vec3 last_feet;
   bool have_feet = false;
   float body_speed = 0;
@@ -321,6 +322,18 @@ struct App {
     if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {  // wheel positions come in screen coordinates
       ScreenToClient(hwnd, &local);
     }
+    if (mouselook) {
+      local = middle();  // you aim with your head; the dot is the pointer
+      if (msg == WM_RBUTTONUP) set_mouselook(false);  // a menu wants the cursor
+      else if (drag == Drag::None) {
+        auto aimed = pick_at(local);
+        if (on_live_picture(aimed) && !title_bar(win_of(room.panels[aimed->panel]), *aimed)) {
+          // A window you're looking at: a click gives the cursor back, there, and goes into the window.
+          if (msg != WM_LBUTTONDOWN && msg != WM_RBUTTONDOWN && msg != WM_MBUTTONDOWN) return;
+          set_mouselook(false);
+        }
+      }
+    }
 
     if (drag != Drag::None) {
       if (msg == WM_MOUSEMOVE) {
@@ -386,6 +399,7 @@ struct App {
             break;
           }
         }
+        if (mouselook) break;  // the mouse already looks
         SetCapture(hwnd);
         drag_from = local;
         drag = Drag::Look;
@@ -656,9 +670,13 @@ struct App {
 
   void toggle() {
     visible = !visible;
+    set_mouselook(false);
     pass->close();
     pass->all_home();
     ShowWindow(hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+    // Num- is the room's only while the room is up; hidden, your other programs have it back.
+    if (visible) RegisterHotKey(hwnd, kHotkeyLook, MOD_NOREPEAT, VK_SUBTRACT);
+    else UnregisterHotKey(hwnd, kHotkeyLook);
     logf(visible ? "room shown" : "room hidden");
   }
 
@@ -1133,6 +1151,7 @@ struct App {
         touch();
       }
     }
+    mouselook_frame();
     update_windows();
     agents_frame();
     POINT local;
@@ -1242,6 +1261,46 @@ struct App {
     return c;
   }
 
+  // Num- locks the cursor (hidden, held in the middle; the mouse looks round, a dot shows where you aim) or
+  // gives it back. Leaving the room for another window gives it back too.
+  void set_mouselook(bool on) {
+    if (vr || on == mouselook) return;
+    mouselook = on;
+    renderer.show_crosshair(on);
+    if (on) {
+      pass->close();
+      drag = Drag::None;
+      drag_panel = -1;
+      ReleaseCapture();
+      take_keys();
+      RECT r;
+      GetWindowRect(hwnd, &r);
+      ClipCursor(&r);
+      SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+      SetCursor(nullptr);
+    } else {
+      ClipCursor(nullptr);
+      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    }
+    logf(on ? "mouselook on" : "mouselook off");
+    touch();
+  }
+  POINT middle() const { return {LONG(renderer.width() / 2), LONG(renderer.height() / 2)}; }
+  void mouselook_frame() {
+    if (!mouselook) return;
+    if (!visible || GetForegroundWindow() != hwnd) return set_mouselook(false);
+    POINT c, m = middle();
+    GetCursorPos(&c);
+    ClientToScreen(hwnd, &m);
+    LONG dx = c.x - m.x, dy = c.y - m.y;
+    if (dx || dy) {
+      room.camera.yaw += float(dx) * 0.0025f;
+      room.camera.pitch = std::clamp(room.camera.pitch - float(dy) * 0.0025f, -1.45f, 1.45f);
+      SetCursorPos(m.x, m.y);
+      touch();
+    }
+  }
+
   void take_keys() {  // a click on the room's empty space: the keyboard comes to it, for walking
     if (GetForegroundWindow() != hwnd) SetForegroundWindow(hwnd);
     SetFocus(hwnd);
@@ -1269,7 +1328,14 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HOTKEY:
       if (app && wp == kHotkeyToggle) app->toggle();
       if (app && wp == kHotkeyQuit) app->running = false;
+      if (app && wp == kHotkeyLook && app->visible) app->set_mouselook(!app->mouselook);
       return 0;
+    case WM_SETCURSOR:
+      if (app && app->mouselook && LOWORD(lp) == HTCLIENT) {
+        SetCursor(nullptr);
+        return TRUE;
+      }
+      break;
     case WM_SIZE:
       if (app) app->renderer.resize(LOWORD(lp), HIWORD(lp));
       return 0;
@@ -1420,6 +1486,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     logf("Ctrl+Alt+F is taken by another program");
   if (!RegisterHotKey(app.hwnd, kHotkeyQuit, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'Q'))
     logf("Ctrl+Alt+Q is taken by another program");
+  if (!app.vr && !RegisterHotKey(app.hwnd, kHotkeyLook, MOD_NOREPEAT, VK_SUBTRACT))
+    logf("Num- is taken by another program");
   ShowWindow(app.hwnd, app.vr ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
   }
   logf("room on %ldx%ld at %ld,%ld", r.right - r.left, r.bottom - r.top, r.left, r.top);

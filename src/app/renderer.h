@@ -69,6 +69,7 @@ class Renderer {
                 const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices);
   void update_body(int slot, const std::vector<SceneVertex>& vertices);
   void show_body(int slot, bool on) { bodies_[slot].shown = on; }
+  void show_crosshair(bool on) { crosshair_ = on; }
   // A texture's average colour (linear, 0..1), loading it if it isn't yet: what a sign would light round it with.
   std::array<float, 3> average_colour(const std::wstring& asset_dir, const std::string& name);
   // A picture copied (and scaled) into any target: a window into its quad layer's swapchain.
@@ -110,6 +111,7 @@ class Renderer {
     std::vector<std::pair<uint32_t, uint32_t>> ranges;
     bool shown = false, ready = false;
   } bodies_[kBodies];
+  bool crosshair_ = false;
   float scene_cb_[4 * 23] = {};  // the lights as last drawn with (the body is lit the same)
   std::vector<SceneLight> all_lights_;           // the scene's, the nearest 8 drawn with
   std::map<std::string, std::array<float, 3>> averages_;  // each texture's average colour
