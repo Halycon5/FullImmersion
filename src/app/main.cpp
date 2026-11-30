@@ -23,9 +23,15 @@
 //   window. Right-click empty space: "Back to my desk", and the surroundings.
 //   Headset: the left stick walks where you look, the right stick turns you 30 degrees a flick (each only when
 //   that hand isn't on a window or carrying a panel). The trigger on a title bar carries the panel.
+// Going live (src/core/live.h): while something captures the screen, viewers see the room, and a "LIVE" badge
+// that captures leave out shows at the top of the monitor for Milk alone. Ctrl+Alt+L goes round: automatic,
+// always on, off. In the headset, the mirror fills the monitor while live, so viewers see what she sees.
 // Windows slid under the pointer go back where they were when it leaves them (src/app/passthrough.h).
 #include "app/agent_door.h"
 #include "app/cards.h"
+#include "app/live_overlay.h"
+#include "common/capture_watch.h"
+#include "core/live.h"
 #include "app/passthrough.h"
 #include "app/renderer.h"
 #include "app/xr.h"
@@ -54,11 +60,12 @@ using namespace fi;
 
 namespace {
 
-constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3;
+constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive = 4;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
                kMenuSceneNone = 5, kMenuSceneFlat = 6;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
+constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
 
 std::wstring data_dir() {
   PWSTR p = nullptr;
@@ -187,6 +194,83 @@ struct App {
   Pose head;
   double vr_stat_at = 0, vr_cpu_ms = 0;
   int vr_frames = 0, vr_dropped = 0;
+
+  // --- going live ---
+  CaptureWatch watch;
+  LiveOverlay badge;
+  LiveMode live_mode = LiveMode::Auto;
+  bool was_live = false;
+  double live_since = 0;
+  std::string toast;        // "Live badge: always on", for a moment after Ctrl+Alt+L
+  double toast_until = 0;
+  RECT monitor{};           // the monitor the room is on
+  bool filled = false;      // headset: the mirror is filling the monitor
+  RECT mirror_was{};        // ... and where it was before
+
+  void set_live_mode(LiveMode m) {
+    live_mode = m;
+    toast = describe(m);
+    toast_until = now_ms() + 2500;
+    logf("%s", toast.c_str());
+    for (const CaptureUse& u : watch.read_all())  // what Windows says, so detection can be checked from the log
+      logf("  capture record: %s started %llu stopped %llu%s", u.key.c_str(), (unsigned long long)u.started,
+           (unsigned long long)u.stopped, u.capturing() ? " (capturing)" : "");
+  }
+
+  // Each frame: who's capturing, the badge, and (headset) the mirror filling the monitor.
+  void live_frame() {
+    double now = now_ms();
+    LiveInputs in;
+    in.mode = live_mode;
+    in.capturing = watch.poll(now);
+    in.room_shown = visible;
+    in.headset = vr;
+    in.badge_possible = badge.possible();
+    in.live_since_ms = was_live ? live_since : now;
+    in.now_ms = now;
+    LiveView v = decide(in);
+    if (v.live != was_live) {
+      if (v.live) {
+        live_since = now;
+        logf("live: %s", v.detail.c_str());
+      } else {
+        logf("live: ended after %s", clock_text(now - live_since).c_str());
+      }
+      was_live = v.live;
+    }
+    if (vr) fill_monitor(v.fill_monitor);
+    RECT on = monitor;
+    if (vr) {
+      MONITORINFO mi{sizeof mi};
+      if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) on = mi.rcMonitor;
+    }
+    if (now < toast_until)
+      badge.set(toast, v.live ? v.detail : "Not live now", v.live ? v.warning : "", on, now);
+    else
+      badge.set(v.show_badge ? v.title : "", v.detail, v.warning, on, now);
+  }
+
+  // Headset: while live, the mirror covers its monitor, above everything, so a whole-screen share shows the
+  // room. The cursor's hole (src/app/passthrough.h) works through it as it does through the flat room.
+  void fill_monitor(bool fill) {
+    if (fill == filled) return;
+    filled = fill;
+    UINT flags = SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW;
+    if (fill) {
+      GetWindowRect(hwnd, &mirror_was);
+      MONITORINFO mi{sizeof mi};
+      GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+      RECT m = mi.rcMonitor;
+      SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+      SetWindowPos(hwnd, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top, flags);
+      logf("live: the mirror fills the monitor");
+    } else {
+      SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+      SetWindowPos(hwnd, HWND_NOTOPMOST, mirror_was.left, mirror_was.top, mirror_was.right - mirror_was.left,
+                   mirror_was.bottom - mirror_was.top, flags);
+      logf("live: the mirror is a window again");
+    }
+  }
 
   void touch() {
     dirty = true;
@@ -639,12 +723,21 @@ struct App {
     AppendMenuW(around, MF_STRING | (room.scene == "none" ? MF_CHECKED : 0), kMenuSceneNone, L"Nothing (the grid)");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)around, L"Surroundings");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    HMENU livem = CreatePopupMenu();
+    AppendMenuW(livem, MF_STRING | (live_mode == LiveMode::Auto ? MF_CHECKED : 0), kMenuLiveAuto,
+                L"When something captures my screen");
+    AppendMenuW(livem, MF_STRING | (live_mode == LiveMode::On ? MF_CHECKED : 0), kMenuLiveOn, L"Always (I'm live)");
+    AppendMenuW(livem, MF_STRING | (live_mode == LiveMode::Off ? MF_CHECKED : 0), kMenuLiveOff, L"Never");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)livem, L"Live badge\tCtrl+Alt+L");
     AppendMenuW(m, MF_STRING, kMenuHide, L"Hide the room\tCtrl+Alt+F");
     AppendMenuW(m, MF_STRING, kMenuQuit, L"Quit FullImmersion\tCtrl+Alt+Q");
     UINT cmd = track(m);
     DestroyMenu(m);
     if (cmd >= kMenuPinBase && cmd - kMenuPinBase < wins.size()) pin(wins[cmd - kMenuPinBase]);
     else if (cmd == kMenuHide) toggle();
+    else if (cmd == kMenuLiveAuto) set_live_mode(LiveMode::Auto);
+    else if (cmd == kMenuLiveOn) set_live_mode(LiveMode::On);
+    else if (cmd == kMenuLiveOff) set_live_mode(LiveMode::Off);
     else if (cmd == kMenuDesk) back_to_desk();
     else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone || cmd == kMenuSceneFlat) {
       room.scene = cmd == kMenuSceneCity ? "city8" : cmd == kMenuSceneFlat ? "apartment" : "none";
@@ -1016,6 +1109,7 @@ struct App {
     }
     update_windows();
     agents_frame();
+    live_frame();
     XrFrame f;
     bool live = xr->begin(f);  // waits for the headset's next frame
     double t0 = now_ms();
@@ -1192,6 +1286,7 @@ struct App {
     mouselook_frame();
     update_windows();
     agents_frame();
+    live_frame();
     POINT local;
     hover.reset();
     if (visible && drag == Drag::None && cursor_in_room(local)) hover = pick_at(local);
@@ -1410,6 +1505,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HOTKEY:
       if (app && wp == kHotkeyToggle) app->toggle();
       if (app && wp == kHotkeyQuit) app->running = false;
+      if (app && wp == kHotkeyLive) app->set_live_mode(next_mode(app->live_mode));
       if (app && wp == kHotkeyLook && app->visible) app->set_mouselook(!app->mouselook);
       return 0;
     case WM_SETCURSOR:
@@ -1510,6 +1606,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   MONITORINFO mi{sizeof mi};
   GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY), &mi);
   RECT r = mi.rcMonitor;
+  app.monitor = mi.rcMonitor;
   if (app.vr) {  // a plain window, the headset's mirror
     LONG w = 1280, h = 720;
     r = {mi.rcWork.left + 40, mi.rcWork.top + 40, mi.rcWork.left + 40 + w, mi.rcWork.top + 40 + h};
@@ -1568,6 +1665,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     logf("Ctrl+Alt+F is taken by another program");
   if (!RegisterHotKey(app.hwnd, kHotkeyQuit, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'Q'))
     logf("Ctrl+Alt+Q is taken by another program");
+  if (!RegisterHotKey(app.hwnd, kHotkeyLive, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L'))
+    logf("Ctrl+Alt+L is taken by another program");
+  if (!app.badge.create(inst)) logf("live badge: Windows can't keep it out of captures here, so it stays hidden");
   if (!app.vr && !RegisterHotKey(app.hwnd, kHotkeyLook, MOD_NOREPEAT, VK_SUBTRACT))
     logf("Num- is taken by another program");
   ShowWindow(app.hwnd, app.vr ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);

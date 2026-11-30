@@ -5,6 +5,7 @@
 #include "core/scene.h"
 #include "core/map.h"
 #include "core/body.h"
+#include "core/live.h"
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -526,6 +527,51 @@ static void test_map() {
   }
 }
 
+static void test_live() {
+  CHECK(friendly_app_name("C:#Program Files#obs-studio#bin#64bit#obs64.exe") == "OBS");
+  CHECK(friendly_app_name("C:#Users#Fox#AppData#Local#Discord#app-1.0.9200#Discord.exe") == "Discord");
+  CHECK(friendly_app_name("Microsoft.ScreenSketch_8wekyb3d8bbwe") == "Snipping Tool");
+  CHECK(friendly_app_name("Contoso.Recorder_abc123") == "Recorder");
+  CHECK(friendly_app_name("D:#Tools#weird.exe") == "weird");
+  CHECK(same_program("E:#FullImmersion#build#Release#FullImmersion.exe", "e:\\FullImmersion\\build\\Release\\fullimmersion.exe"));
+  CHECK(!same_program("", "x.exe"));
+
+  std::vector<CaptureUse> uses = {
+      {"E:#FullImmersion#build#Release#FullImmersion.exe", 100, 0},  // ourselves: never counts
+      {"C:#Program Files#obs-studio#bin#64bit#obs64.exe", 100, 200},  // stopped
+      {"C:#Users#Fox#AppData#Local#Discord#app-1#Discord.exe", 300, 0},
+      {"C:#Users#Fox#AppData#Local#Discord#app-2#Discord.exe", 400, 50},  // started again after stopping
+      {"Microsoft.ScreenSketch_8wekyb3d8bbwe", 0, 0},                    // never
+  };
+  auto now = capturing_now(uses, "E:\\FullImmersion\\build\\Release\\FullImmersion.exe");
+  CHECK(now.size() == 1 && now[0] == "Discord");
+
+  CHECK(next_mode(LiveMode::Auto) == LiveMode::On && next_mode(LiveMode::On) == LiveMode::Off &&
+        next_mode(LiveMode::Off) == LiveMode::Auto);
+  CHECK(clock_text(65000) == "1:05" && clock_text(3725000) == "1:02:05" && clock_text(-5) == "0:00");
+
+  LiveInputs in;
+  CHECK(!decide(in).live && !decide(in).show_badge);  // nobody capturing
+  in.capturing = {"Discord"};
+  in.live_since_ms = 1000, in.now_ms = 248000;
+  LiveView v = decide(in);
+  CHECK(v.live && v.show_badge && !v.fill_monitor && v.title == "LIVE  4:07");
+  CHECK(v.detail == "Discord is capturing your screen" && v.warning.empty());
+  in.capturing = {"Discord", "OBS", "Zoom"};
+  CHECK(decide(in).detail == "Discord, OBS and Zoom are capturing your screen");
+  in.room_shown = false;
+  CHECK(decide(in).warning.find("hidden") != std::string::npos && !decide(in).fill_monitor);
+  in.room_shown = true, in.headset = true;
+  CHECK(decide(in).fill_monitor);
+  in.mode = LiveMode::Off;
+  CHECK(!decide(in).live && !decide(in).fill_monitor);
+  in.mode = LiveMode::On, in.capturing.clear(), in.headset = false;
+  v = decide(in);
+  CHECK(v.live && v.detail.find("Ctrl+Alt+L") != std::string::npos);
+  in.badge_possible = false;  // a badge Windows can't keep out of the stream is never shown
+  CHECK(decide(in).live && !decide(in).show_badge);
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -545,6 +591,7 @@ int main() {
   test_city8_apartment();
   test_rig();
   test_map();
+  test_live();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }
