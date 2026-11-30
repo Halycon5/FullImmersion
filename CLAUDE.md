@@ -6,3 +6,7 @@
 - Input into real windows must always check it lands on the window meant (`fi::click` refuses otherwise).
   Agents never send input into Milk's windows without a grant she gave.
 - Milk is she/her; call her Milk (or Fox).
+- Your body (and any NPC's) is a sophont of RZ Engine's: `src/core/sophont.h`, over `src/rz` (vendored, unchanged;
+  see `src/rz/VENDORED.md`). It finds RZ's folder via FI_RZ_ROOT, `%APPDATA%\FullImmersion\rz_root.txt`, or
+  `E:\RZ Engine Optimized`, and wears the look in RZ's newest rz-settings.txt. `sophont_check` (FI_RZ_AVATAR=<its
+  avatars\rzcore>) loads, walks and skins one without a GPU.

@@ -274,6 +274,8 @@ bool Renderer::init(HWND hwnd, ID3D11Device* device) {
   winrt::check_hresult(device_->CreateSamplerState(&smd, sampler_.put()));
   smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;  // walls repeat their textures
   winrt::check_hresult(device_->CreateSamplerState(&smd, wrap_.put()));
+  smd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+  winrt::check_hresult(device_->CreateSamplerState(&smd, point_wrap_.put()));
 
   D3D11_BLEND_DESC bl{};
   bl.RenderTarget[0].BlendEnable = TRUE;
@@ -512,7 +514,13 @@ ID3D11ShaderResourceView* Renderer::texture(const std::wstring& dir, const std::
     for (int k = 0; k < 3; ++k) avg[k] = wsum > 0 ? float(sum[k] / wsum) : 0.f;
     averages_[name] = avg;
   }
-  // Full mips, made on the card: walls and the city are seen from far off and at grazing angles.
+  winrt::com_ptr<ID3D11ShaderResourceView> srv = upload_mipped(px, w, h);
+  textures_.emplace_back(name, srv);
+  return srv.get();
+}
+
+// Full mips, made on the card: walls and the city are seen from far off and at grazing angles.
+winrt::com_ptr<ID3D11ShaderResourceView> Renderer::upload_mipped(const std::vector<uint32_t>& px, UINT w, UINT h) {
   D3D11_TEXTURE2D_DESC td{};
   td.Width = w, td.Height = h, td.MipLevels = 0, td.ArraySize = 1;
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -525,8 +533,41 @@ ID3D11ShaderResourceView* Renderer::texture(const std::wstring& dir, const std::
   winrt::com_ptr<ID3D11ShaderResourceView> srv;
   winrt::check_hresult(device_->CreateShaderResourceView(tex.get(), nullptr, srv.put()));
   ctx_->GenerateMips(srv.get());
-  textures_.emplace_back(name, srv);
-  return srv.get();
+  return srv;
+}
+
+// A body's own picture (a model material's: a PNG or JPEG inside it, or a file beside it); null if it can't be read.
+winrt::com_ptr<ID3D11ShaderResourceView> Renderer::body_image(const std::vector<uint8_t>& bytes, const std::string& file) {
+  winrt::com_ptr<IWICImagingFactory> wic;
+  winrt::com_ptr<IWICStream> stream;
+  winrt::com_ptr<IWICBitmapDecoder> dec;
+  winrt::com_ptr<IWICBitmapFrameDecode> frame;
+  winrt::com_ptr<IWICFormatConverter> conv;
+  UINT w = 0, h = 0;
+  bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put())));
+  if (ok && !bytes.empty()) {
+    ok = SUCCEEDED(wic->CreateStream(stream.put())) &&
+         SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes.data()), DWORD(bytes.size()))) &&
+         SUCCEEDED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnDemand, dec.put()));
+  } else if (ok && !file.empty()) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, file.c_str(), -1, nullptr, 0);
+    std::wstring wf(size_t(std::max(n, 1)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, file.c_str(), -1, wf.data(), n);
+    ok = SUCCEEDED(wic->CreateDecoderFromFilename(wf.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, dec.put()));
+  } else {
+    ok = false;
+  }
+  ok = ok && SUCCEEDED(dec->GetFrame(0, frame.put())) && SUCCEEDED(wic->CreateFormatConverter(conv.put())) &&
+       SUCCEEDED(conv->Initialize(frame.get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0,
+                                  WICBitmapPaletteTypeCustom)) &&
+       SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 8192 && h <= 8192;
+  std::vector<uint32_t> px;
+  if (ok) {
+    px.resize(size_t(w) * h);
+    ok = SUCCEEDED(conv->CopyPixels(nullptr, w * 4, UINT(px.size() * 4), reinterpret_cast<BYTE*>(px.data())));
+  }
+  if (!ok) return nullptr;
+  return upload_mipped(px, w, h);
 }
 
 int Renderer::set_scene(const Scene* scene, const std::wstring& asset_dir) {
@@ -695,12 +736,38 @@ std::array<float, 3> Renderer::average_colour(const std::wstring& asset_dir, con
   return it == averages_.end() ? std::array<float, 3>{0.5f, 0.5f, 0.5f} : it->second;
 }
 
-void Renderer::set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
-                        const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices) {
+void Renderer::set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<BodyRange>& ranges,
+                        size_t vertices) {
   BodyDraw& d = bodies_[slot];
   d = BodyDraw{};
-  d.colours = colours;
   d.ranges = ranges;
+  // solid first, then what shines, then the glass over it all
+  std::stable_sort(d.ranges.begin(), d.ranges.end(), [](const BodyRange& a, const BodyRange& b) {
+    auto rank = [](Shade s) { return s == Shade::Lit ? 0 : s == Shade::Glow ? 1 : 2; };
+    return rank(a.shade) < rank(b.shade);
+  });
+  d.patterns.resize(d.ranges.size());
+  d.images.resize(d.ranges.size());
+  for (size_t i = 0; i < d.ranges.size(); ++i) {
+    const BodyRange& r = d.ranges[i];
+    if (r.pattern_size <= 0 && (!r.image.empty() || !r.image_file.empty())) {  // (one picture, for every range wearing it)
+      for (size_t j = 0; j < i && !d.images[i]; ++j)
+        if (d.images[j] && d.ranges[j].image == r.image && d.ranges[j].image_file == r.image_file) d.images[i] = d.images[j];
+      if (!d.images[i]) d.images[i] = body_image(r.image, r.image_file);
+    }
+    if (r.pattern_size <= 0 || r.pattern.size() != size_t(r.pattern_size) * r.pattern_size * 4) continue;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = UINT(r.pattern_size);
+    td.MipLevels = 1, td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA px{r.pattern.data(), UINT(r.pattern_size * 4)};
+    winrt::com_ptr<ID3D11Texture2D> tex;
+    winrt::check_hresult(device_->CreateTexture2D(&td, &px, tex.put()));
+    winrt::check_hresult(device_->CreateShaderResourceView(tex.get(), nullptr, d.patterns[i].put()));
+  }
   if (!indices || indices->empty() || !vertices) return;
   D3D11_BUFFER_DESC bd{};
   bd.Usage = D3D11_USAGE_IMMUTABLE;
@@ -745,19 +812,39 @@ void Renderer::draw_body(int slot) {
   }
   bool miss = false;
   ID3D11ShaderResourceView* white = texture(L"", "white", miss);
-  ctx_->PSSetShaderResources(1, 1, &white);
+  ID3D11SamplerState* point = point_wrap_.get();
+  ctx_->PSSetSamplers(1, 1, &point);
   for (size_t i = 0; i < d.ranges.size(); ++i) {
+    const BodyRange& r = d.ranges[i];
+    ID3D11ShaderResourceView* srv = d.patterns[i] ? d.patterns[i].get() : d.images[i] ? d.images[i].get() : white;
+    ctx_->PSSetShaderResources(1, 1, &srv);
+    ID3D11SamplerState* sm = d.patterns[i] ? point_wrap_.get() : wrap_.get();  // (a pattern's texels square, as RZ's)
+    ctx_->PSSetSamplers(1, 1, &sm);
     float* t = &cb[20 + 64];
-    const auto& c = d.colours[i];
-    t[0] = c[0], t[1] = c[1], t[2] = c[2], t[3] = 1, t[4] = 0, t[5] = t[6] = t[7] = 0;
+    t[0] = r.rgb[0], t[1] = r.rgb[1], t[2] = r.rgb[2], t[3] = r.strength;
+    t[4] = r.shade == Shade::Lit ? 0.f : r.shade == Shade::Glow ? 1.f : 2.f, t[5] = t[6] = t[7] = 0;
     D3D11_MAPPED_SUBRESOURCE m;
     ctx_->Map(cb_scene_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
     memcpy(m.pData, cb, sizeof cb);
     ctx_->Unmap(cb_scene_.get(), 0);
-    ctx_->DrawIndexed(d.ranges[i].second, d.ranges[i].first, 0);
+    if (r.shade == Shade::Lit) {
+      ctx_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
+    } else if (r.shade == Shade::Glow) {
+      ctx_->OMSetBlendState(blend_.get(), nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
+    } else {
+      ctx_->OMSetBlendState(add_.get(), nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(ds_test_.get(), 0);
+    }
+    ctx_->DrawIndexed(r.count, r.first, 0);
   }
+  ctx_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+  ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
   ID3D11ShaderResourceView* none = nullptr;
   ctx_->PSSetShaderResources(1, 1, &none);
+  ID3D11SamplerState* wrap = wrap_.get();
+  ctx_->PSSetSamplers(1, 1, &wrap);
   ctx_->IASetInputLayout(nullptr);
   ID3D11Buffer* nb = nullptr;
   ctx_->IASetVertexBuffers(0, 1, &nb, &stride, &offset);

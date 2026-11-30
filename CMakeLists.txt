@@ -8,14 +8,46 @@ enable_testing()
 
 # fi_core: the room itself (panels, pointing, layouts). No platform, no GPU: builds and tests anywhere.
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
-            src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp)
+            src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp
+            src/core/sophont.cpp src/core/sophont_eyes.cpp)
 target_include_directories(fi_core PUBLIC src)
+target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_tests tests/test_core.cpp)
 target_link_libraries(fi_tests PRIVATE fi_core)
 add_test(NAME core COMMAND fi_tests)
 add_executable(fi_shop_tests tests/test_shops.cpp)
 target_link_libraries(fi_shop_tests PRIVATE fi_core)
 add_test(NAME shops COMMAND fi_shop_tests)
+# A sophont read, worn and walked (needs RZ Engine's avatars: FI_RZ_AVATAR=<its avatars\rzcore>; skipped without).
+add_executable(sophont_check tests/sophont_check.cpp)
+target_link_libraries(sophont_check PRIVATE fi_core)
+add_test(NAME sophont COMMAND sophont_check)
+
+# fi_rz: RZ Engine's sophont, vendored from Halycon5/RZ-Engine-Optimized (src/rz/VENDORED.md says which commit): the
+# avatar model and its looks and the patterns they wear (asset/), the body's procedural animation (game/), and what they stand on (core/). No GPU.
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+FetchContent_Declare(ufbx
+  URL https://github.com/ufbx/ufbx/archive/refs/tags/v0.20.0.tar.gz)
+FetchContent_Declare(cgltf
+  URL https://github.com/jkuhlmann/cgltf/archive/refs/tags/v1.15.tar.gz)
+FetchContent_MakeAvailable(ufbx cgltf)
+enable_language(C)
+add_library(fi_rz STATIC
+  ${ufbx_SOURCE_DIR}/ufbx.c src/rz/asset/third_party.c
+  src/rz/core/csg.cpp src/rz/core/json.cpp src/rz/core/jobs.cpp
+  src/rz/asset/model.cpp src/rz/asset/model_bones.cpp src/rz/asset/model_gltf.cpp src/rz/asset/model_fbx.cpp
+  src/rz/asset/avatar_choices.cpp src/rz/asset/avatar_cuts.cpp src/rz/asset/avatar_load.cpp src/rz/asset/avatar_pieces.cpp
+  src/rz/asset/body_parts.cpp src/rz/asset/proc_texture.cpp src/rz/asset/proc_texture_maps.cpp
+  src/rz/game/body_pose.cpp src/rz/game/gait.cpp src/rz/game/feet.cpp src/rz/game/spring_bones.cpp)
+target_include_directories(fi_rz PUBLIC src PRIVATE ${ufbx_SOURCE_DIR} ${cgltf_SOURCE_DIR})
+find_package(Threads REQUIRED)
+target_link_libraries(fi_rz PUBLIC Threads::Threads)
+if(MSVC)  # (RZ's comments are UTF-8; it builds as RZ does)
+  target_compile_options(fi_rz PRIVATE /utf-8 /EHsc /permissive- /Zc:__cplusplus /wd4996)
+  target_compile_options(fi_core PRIVATE /utf-8 /EHsc)
+  target_compile_definitions(fi_rz PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
 
 if(NOT WIN32)
   message(STATUS "Not Windows: building the core and its tests only.")
@@ -24,9 +56,6 @@ endif()
 
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 add_compile_options(/W4 /permissive- /utf-8 /EHsc /Zc:__cplusplus)
-
-include(FetchContent)
-set(FETCHCONTENT_QUIET OFF)
 
 # OpenXR: headers and the loader. The runtime (SteamVR) is found at run time through the registry.
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)

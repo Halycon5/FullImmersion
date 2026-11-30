@@ -65,8 +65,19 @@ class Renderer {
   // Bodies (0: yours, 1: Claude's): triangles and colours once (null takes one away), then their skinned vertices
   // each frame.
   static constexpr int kBodies = 2;
-  void set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
-                const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices);
+  struct BodyRange {  // a run of a body's triangles in one colour (linear)
+    uint32_t first = 0, count = 0;
+    float rgb[3] = {1, 1, 1};
+    Shade shade = Shade::Lit;  // Glow: eyes; Add: glass, a sheen over what's behind it
+    float strength = 1;
+    // a pattern laid on it (SophontBatch's: sRGB RGBA8, pattern_size square, wrapping), times rgb; none: plain white
+    std::vector<uint8_t> pattern;
+    int pattern_size = 0;
+    // else its model's own picture (a PNG or JPEG's bytes, or a file), on its own UVs, times rgb
+    std::vector<uint8_t> image;
+    std::string image_file;
+  };
+  void set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<BodyRange>& ranges, size_t vertices);
   void update_body(int slot, const std::vector<SceneVertex>& vertices);
   void show_body(int slot, bool on) { bodies_[slot].shown = on; }
   void show_crosshair(bool on) { crosshair_ = on; }
@@ -82,6 +93,8 @@ class Renderer {
   void draw_body(int slot);
   ID3D11DepthStencilView* depth_for(UINT w, UINT h);
   ID3D11ShaderResourceView* texture(const std::wstring& dir, const std::string& name, bool& missing);
+  winrt::com_ptr<ID3D11ShaderResourceView> upload_mipped(const std::vector<uint32_t>& px, UINT w, UINT h);
+  winrt::com_ptr<ID3D11ShaderResourceView> body_image(const std::vector<uint8_t>& bytes, const std::string& file);
   struct Depth {
     UINT w = 0, h = 0;
     winrt::com_ptr<ID3D11DepthStencilView> dsv;
@@ -100,6 +113,7 @@ class Renderer {
   winrt::com_ptr<ID3D11VertexShader> vs_scene_;
   winrt::com_ptr<ID3D11PixelShader> ps_scene_;
   winrt::com_ptr<ID3D11SamplerState> wrap_;
+  winrt::com_ptr<ID3D11SamplerState> point_wrap_;  // bodies: their patterns' texels square and unblended, as RZ draws them
   winrt::com_ptr<ID3D11BlendState> add_;
   winrt::com_ptr<ID3D11DepthStencilState> ds_off_, ds_write_, ds_test_;
   UINT scene_indices_ = 0;
@@ -107,8 +121,9 @@ class Renderer {
   int scene_light_count_ = 0;
   struct BodyDraw {
     winrt::com_ptr<ID3D11Buffer> vb, ib;
-    std::vector<std::array<float, 4>> colours;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    std::vector<BodyRange> ranges;
+    std::vector<winrt::com_ptr<ID3D11ShaderResourceView>> patterns;  // each range's, as sorted (null: none)
+    std::vector<winrt::com_ptr<ID3D11ShaderResourceView>> images;    // ... its picture's (null: none)
     bool shown = false, ready = false;
   } bodies_[kBodies];
   bool crosshair_ = false;
