@@ -204,6 +204,10 @@ made, failed = 0, []
 for n, (src, v) in sorted(found.items()):
     try:
         im = decode_vtf(v)
+        # Alpha is see-through only where the material says so; otherwise it's a shine mask: drop it.
+        vmt = vmts.get(n, '').lower()
+        if not any(k in vmt for k in ('$alphatest', '$translucent', '"decal"', '$decal')):
+            im.putalpha(255)
         if max(im.size) > 1024:
             k = 1024 / max(im.size)
             im = im.resize((max(1, int(im.size[0] * k)), max(1, int(im.size[1] * k))), Image.LANCZOS)
