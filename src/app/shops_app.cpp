@@ -163,21 +163,35 @@ void ShopFront::lay_out() {
     BoardPose pose = board_pose(s.where, map_, spawn_, spawn_yaw_, floor_y_);
     bool round_desk = s.where.kind == ShopPlace::Kind::Desk || !map_;
     // Round the desk, the city's walls decide how far out it can go: it stands in the open, short of the first
-    // wall (or shop window) between your desk and it, edges and all.
+    // wall (or shop window) between your desk and it, edges and all. Hemmed in close, it looks a little either
+    // side for more room.
     if (round_desk && wall) {
       Vec3 from{0, pose.centre.y, 0};
-      Vec3 side = cross(Vec3{0, 1, 0}, pose.out) * (kBoardWidth / 2 + 0.15f);
-      float nearest = 1;
-      for (Vec3 to : {pose.centre, pose.centre + side, pose.centre - side}) {
-        float along;
-        if (wall(from, to + (to - from) * (0.4f / std::max(0.4f, length(to - from))), along)) nearest = std::min(nearest, along);
-      }
-      if (nearest < 1) {
-        Vec3 d = pose.centre - from;
-        float dist = length(Vec3{d.x, 0, d.z});
-        float keep = std::max(1.6f, std::min(dist, (dist + 0.4f) * nearest - 0.7f));
-        pose.centre = from + d * (keep / std::max(0.01f, dist));
-      }
+      Vec3 d0 = pose.centre - from;
+      float want = length(Vec3{d0.x, 0, d0.z});
+      float yaw0 = std::atan2(d0.x, -d0.z);
+      auto room_at = [&](float yaw) {  // how far out a board can stand that way
+        Vec3 dir{std::sin(yaw), 0, -std::cos(yaw)};
+        Vec3 centre = from + dir * want;
+        Vec3 side = cross(Vec3{0, 1, 0}, dir * -1.0f) * (kBoardWidth / 2 + 0.15f);
+        float nearest = 1;
+        for (Vec3 to : {centre, centre + side, centre - side}) {
+          float along;
+          if (wall(from, to + (to - from) * (0.4f / std::max(0.4f, length(to - from))), along))
+            nearest = std::min(nearest, along);
+        }
+        return nearest < 1 ? std::max(1.6f, std::min(want, (want + 0.4f) * nearest - 0.7f)) : want;
+      };
+      float best_yaw = yaw0, best = room_at(yaw0);
+      for (int k = 1; k <= 4 && best < std::min(want, 3.5f); ++k)
+        for (float sign : {1.0f, -1.0f}) {
+          float y = yaw0 + sign * float(k) * 10.0f * kPi / 180;
+          float r = room_at(y);
+          if (r > best + 0.5f) best = r, best_yaw = y;
+        }
+      Vec3 dir{std::sin(best_yaw), 0, -std::cos(best_yaw)};
+      pose.centre = from + dir * best;
+      pose.out = dir * -1.0f;
     }
     // Round the desk, the city's floor may not be the desk's: stand on whatever floor is there.
     float floor = s.where.kind == ShopPlace::Kind::Map && map_ ? pose.centre.y - kBoardRaise : floor_y_;
