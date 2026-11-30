@@ -25,6 +25,7 @@
 //   that hand isn't on a window or carrying a panel). The trigger on a title bar carries the panel.
 // Windows slid under the pointer go back where they were when it leaves them (src/app/passthrough.h).
 #include "app/agent_door.h"
+#include "app/boards_view.h"
 #include "app/cards.h"
 #include "app/passthrough.h"
 #include "app/renderer.h"
@@ -94,6 +95,23 @@ bool on_title_bar(HWND w, float u, float v) {
                            30, &r))
     return false;
   return r == HTCAPTION;
+}
+
+// The boards' folders a scheduled job may write into: every local\boards beside the exe or in a folder above it,
+// nearest first (a worktree inside the repo finds its own and the repo's). Only those that exist.
+std::vector<std::wstring> find_local_boards() {
+  std::vector<std::wstring> out;
+  wchar_t buf[MAX_PATH];
+  GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  std::wstring d = buf;
+  for (int up = 0; up < 6; ++up) {
+    auto cut = d.find_last_of(L"\\/");
+    if (cut == std::wstring::npos) break;
+    d = d.substr(0, cut);
+    DWORD at = GetFileAttributesW((d + L"\\local\\boards").c_str());
+    if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) out.push_back(d + L"\\local\\boards");
+  }
+  return out;
 }
 
 // The scene's textures: assets\city8 beside the exe or in a folder above it (the repo, when built in it).
@@ -166,6 +184,7 @@ struct App {
   AgentDesk desk{room};
   AgentDoor door;
   std::unique_ptr<Cards> cards;
+  BoardsView boards;  // the bank and the task board, standing in the city
   std::vector<Panel> extras;  // this frame's agent cards and notes, drawn like panels
   std::vector<ID3D11ShaderResourceView*> extra_pictures;
   std::vector<Beam> agent_beams;
@@ -716,6 +735,10 @@ struct App {
   // --- agents ---
   void open_door(const std::wstring& dir) {
     cards = std::make_unique<Cards>(device.get());
+    std::vector<std::wstring> board_dirs{dir + L"\\boards"};
+    for (auto& d : find_local_boards()) board_dirs.push_back(d);
+    boards.init(device.get(), board_dirs);
+    for (auto& d : board_dirs) logf("boards read from %s", narrow(d).c_str());
     desk.open_windows = [this] { return open_windows(); };
     desk.pin = [this](const OpenWindow& w) { return pin(w); };
     desk.unpin = [this](int i) { unpin(i); };
@@ -730,6 +753,7 @@ struct App {
     double now = now_ms();
     door.serve([&](const AgentRequest& req) {
       if (req.method == "GET" && req.path == "/look") return look(req);
+      if (auto r = boards.handle(req)) return *r;
       AgentReply r = desk.handle(req, now);
       if (r.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
       if (desk.changed) {
@@ -794,6 +818,7 @@ struct App {
       extra_pictures.push_back(pic);
     }
     cards->sweep();
+    boards.frame(now, desk.agents, extras, extra_pictures);
   }
 
   void add_extras(std::vector<PanelDraw>& draws) {
