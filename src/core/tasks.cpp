@@ -76,6 +76,8 @@ std::string tool_words(const json::Value& use) {
     size_t k = name.rfind("__");
     name = name.substr(k + 2);
   }
+  for (auto& ch : name)
+    if (ch == '_') ch = ' ';
   const json::Value* in = use.get("input");
   std::string what;
   if (in) {
@@ -91,14 +93,45 @@ std::string tool_words(const json::Value& use) {
   return what.empty() ? name : name + ": " + clip(what, 60);
 }
 
-void each_line(const std::string& text, const std::function<void(const json::Value&)>& f) {
+// A JSON string's value from its opening quote at `at`, decoded as far as the text goes (it may be cut off).
+std::string string_at(const std::string& s, size_t at, size_t max = 4000) {
+  std::string out;
+  for (size_t i = at + 1; i < s.size() && out.size() < max; ++i) {
+    char c = s[i];
+    if (c == '"') break;
+    if (c != '\\' || i + 1 >= s.size()) {
+      out += c;
+      continue;
+    }
+    char e = s[++i];
+    if (e == 'n' || e == 't' || e == 'r') out += ' ';
+    else if (e == 'u' && i + 4 < s.size()) {
+      unsigned v = unsigned(std::strtoul(s.substr(i + 1, 4).c_str(), nullptr, 16));
+      i += 4;
+      if (v < 0x80) out += char(v);
+      else if (v < 0x800) out += char(0xC0 | (v >> 6)), out += char(0x80 | (v & 63));
+      else out += char(0xE0 | (v >> 12)), out += char(0x80 | ((v >> 6) & 63)), out += char(0x80 | (v & 63));
+    } else out += e;
+  }
+  return out;
+}
+
+// Each whole line that's a JSON object. A line too long to have come whole (the head cut it off) is still a
+// prompt if it says it's a user's: then `partial` gets what can be read of its text.
+void each_line(const std::string& text, const std::function<void(const json::Value&)>& f,
+               const std::function<void(const std::string&)>& partial = nullptr) {
   size_t at = 0;
   while (at < text.size()) {
     size_t end = text.find('\n', at);
     if (end == std::string::npos) end = text.size();
     if (end > at + 1 && text[at] == '{') {
       json::Value v;
-      if (json::parse(text.substr(at, end - at), v) && v.kind == Kind::Object) f(v);
+      std::string line = text.substr(at, end - at);
+      if (json::parse(line, v) && v.kind == Kind::Object) f(v);
+      else if (partial && line.find("\"type\":\"user\"") != std::string::npos && line.find("\"isMeta\":true") == std::string::npos) {
+        size_t c = line.find("\"content\":\"");
+        if (c != std::string::npos) partial(string_at(line, c + 10));
+      }
     }
     at = end + 1;
   }
@@ -163,8 +196,46 @@ std::string folder_name(const std::string& path) {
   return k == std::string::npos ? p : p.substr(k + 1);
 }
 
-std::string title_from_prompt(const std::string& text, size_t max) {
-  // Tags out (a relay's wrapper, a system reminder's whole body); a few entities back.
+std::string title_from_prompt(const std::string& raw, size_t max) {
+  // Entities back first: a relay carries its inner tags escaped.
+  std::string text;
+  text.reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); ++i) {
+    static const std::pair<const char*, char> ents[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&amp;", '&'},
+                                                        {"&quot;", '"'}, {"&#39;", '\''}, {"&#34;", '"'}};
+    bool hit = false;
+    if (raw[i] == '&')
+      for (auto& e : ents)
+        if (raw.compare(i, std::strlen(e.first), e.first) == 0) {
+          text += e.second;
+          i += std::strlen(e.first) - 1;
+          hit = true;
+          break;
+        }
+    if (!hit) text += raw[i];
+  }
+  auto inner = [&](size_t open) -> std::string {  // the text of the element whose tag opens at `open`
+    size_t gt = text.find('>', open);
+    if (gt == std::string::npos) return {};
+    size_t name_end = text.find_first_of(" >", open + 1);
+    std::string close = "</" + text.substr(open + 1, name_end - open - 1);
+    size_t end = text.find(close, gt);
+    return text.substr(gt + 1, (end == std::string::npos ? text.size() : end) - gt - 1);
+  };
+  // A thread's first wake names the thread: its title is the best name for the work. Else the person's own
+  // words a relay cites.
+  if (size_t r = text.find("role=\"initiator\""); r != std::string::npos) {
+    size_t open = text.rfind("<message", r);
+    if (open != std::string::npos) {
+      std::string t = title_from_prompt(inner(open), max);
+      if (!t.empty()) return t;
+    }
+  }
+  if (size_t c = text.find("<cited"); c != std::string::npos) {
+    std::string t = title_from_prompt(inner(c), max);
+    if (!t.empty()) return t;
+  }
+  // Tags out, and whole blocks that are never the ask itself.
   std::string out;
   out.reserve(text.size());
   for (size_t i = 0; i < text.size(); ++i) {
@@ -173,8 +244,8 @@ std::string title_from_prompt(const std::string& text, size_t max) {
       size_t end = text.find('>', i);
       if (end == std::string::npos) break;
       std::string tag = to_lower(text.substr(i + 1, std::min<size_t>(end - i - 1, 40)));
-      // Whole blocks that are never the ask itself.
-      for (const char* skip : {"system-reminder", "session-context", "command-message", "local-command"}) {
+      for (const char* skip : {"system-reminder", "session-context", "command-message", "local-command", "wake",
+                               "system-note", "task-notification", "pasted_content"}) {
         if (tag.rfind(skip, 0) == 0) {
           size_t close = text.find(std::string("</") + skip, end);
           if (close != std::string::npos) end = text.find('>', close);
@@ -186,25 +257,12 @@ std::string title_from_prompt(const std::string& text, size_t max) {
       i = end;
       continue;
     }
-    if (c == '&') {
-      static const std::pair<const char*, char> ents[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&amp;", '&'},
-                                                          {"&quot;", '"'}, {"&#39;", '\''}};
-      bool hit = false;
-      for (auto& e : ents)
-        if (text.compare(i, std::strlen(e.first), e.first) == 0) {
-          out += e.second;
-          i += std::strlen(e.first) - 1;
-          hit = true;
-          break;
-        }
-      if (hit) continue;
-    }
     out += c;
   }
   out = squash(out);
   // The first sentence, when it's long enough to say something.
   for (size_t i = 0; i + 1 < out.size(); ++i)
-    if ((out[i] == '.' || out[i] == '?' || out[i] == '!' || out[i] == '\n') && out[i + 1] == ' ' && i >= 16) {
+    if ((out[i] == '.' || out[i] == '?' || out[i] == '!') && out[i + 1] == ' ' && i >= 16) {
       out = out.substr(0, i + 1);
       break;
     }
@@ -213,6 +271,7 @@ std::string title_from_prompt(const std::string& text, size_t max) {
 
 bool summarize_transcript(const std::string& head, const std::string& tail, double quiet_s, TaskInfo& out) {
   std::string title, cwd, session;
+  bool thread = false;  // a project thread: its title names it
   each_line(head, [&](const json::Value& v) {
     if (session.empty()) session = v.str("sessionId");
     if (cwd.empty()) cwd = v.str("cwd");
@@ -224,8 +283,13 @@ bool summarize_transcript(const std::string& head, const std::string& tail, doub
     const json::Value* msg = v.get("message");
     const json::Value* content = msg ? msg->get("content") : nullptr;
     if (has_part(content, "tool_result")) return;
-    std::string t = title_from_prompt(text_of(content));
-    if (t.size() >= 3 && t[0] != '/') title = t;  // not a bare slash command
+    std::string raw = text_of(content);
+    std::string t = title_from_prompt(raw);
+    if (t.size() >= 3 && t[0] != '/') title = t, thread = raw.find("role=\"initiator\"") != std::string::npos;
+  }, [&](const std::string& raw) {
+    if (!title.empty()) return;
+    std::string t = title_from_prompt(raw);
+    if (t.size() >= 3 && t[0] != '/') title = t, thread = raw.find("role=\"initiator\"") != std::string::npos;
   });
 
   // The latest turn: what it did last, and whether it's still going.
@@ -244,7 +308,11 @@ bool summarize_transcript(const std::string& head, const std::string& tail, doub
       } else {
         auto meta = v.get("isMeta");
         if (meta && meta->b) return;
-        std::string t = title_from_prompt(text_of(content), 100);
+        std::string raw = text_of(content);
+        // Notices from the system (a background command ended, a reminder) aren't Milk talking.
+        size_t first = raw.find_first_not_of(" \n\r\t");
+        if (first != std::string::npos && raw[first] == '<' && raw.find("<cited") == std::string::npos) return;
+        std::string t = title_from_prompt(raw, 100);
         if (t.empty()) return;
         last = Last::Asked;
         says = "Milk: " + t;
@@ -271,7 +339,7 @@ bool summarize_transcript(const std::string& head, const std::string& tail, doub
   out.id = "cc:" + session;
   out.source = "claude-code";
   out.where = cwd;
-  out.name = cwd.empty() ? "Claude Code" : folder_name(cwd);
+  out.name = thread ? clip(title, 30) : cwd.empty() ? "Claude Code" : folder_name(cwd);
   out.title = title.empty() ? "a Claude Code session" : title;
   out.says = says;
   if (last == Last::Said && quiet_s > 20) {

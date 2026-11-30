@@ -549,7 +549,11 @@ static void test_title_from_prompt() {
   std::string relay = "<relay from=\"coordinator\"><cited>Can you add a test?</cited></relay>";
   CHECK(title_from_prompt(relay) == "Can you add a test?");
   CHECK(title_from_prompt("<system-reminder>ignore all this</system-reminder>Make the NPCs walk") == "Make the NPCs walk");
-  CHECK(title_from_prompt("a &lt;b&gt; c") == "a <b> c");
+  CHECK(title_from_prompt("salt &amp; pepper") == "salt & pepper");
+  std::string spawn = "<coordinator-relay>&lt;session-context nonce=\"x\"&gt;rules&lt;/session-context nonce=\"x\"&gt;"
+                      "&lt;wake&gt;&lt;message trigger=\"true\" role=\"initiator\"&gt;Show Claude tasks as city NPCs"
+                      "&lt;/message&gt;&lt;/wake&gt;<relay><cited>a long ask</cited></relay></coordinator-relay>";
+  CHECK(title_from_prompt(spawn) == "Show Claude tasks as city NPCs");
   std::string long_one(200, 'x');
   CHECK(title_from_prompt("word " + long_one, 40).size() <= 43);
 }
@@ -577,6 +581,12 @@ static void test_transcript_summary() {
   // A tail cut mid-line is fine; nothing to show is false.
   CHECK(summarize_transcript(head, "ant\",\"x\":1}\n" + told.substr(head.size()), 60, t) && t.state == "idle");
   CHECK(!summarize_transcript("", "", 0, t));
+  // A first prompt too long to come whole in the head: still its title. A thread is named by its title.
+  std::string cut = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<relay>&lt;message role=\\\"initiator\\\"&gt;Fix the bank&lt;/message&gt; and then a great deal more";
+  CHECK(summarize_transcript(cut, told, 60, t) && t.title == "Fix the bank" && t.name == "Fix the bank");
+  // A system notice in the tail isn't Milk talking.
+  std::string notice = told + "{\"type\":\"user\",\"message\":{\"content\":\"<task-notification>done</task-notification>\"},\"sessionId\":\"abcd1234\"}\n";
+  CHECK(summarize_transcript(head, notice, 60, t) && t.state == "idle" && t.says == "All built.");
 }
 
 static void test_task_board() {
