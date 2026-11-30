@@ -48,8 +48,9 @@ class WebViews {
 
   std::vector<Event> take_events();  // what happened since last asked (called on the room's thread)
 
+  struct Shared;  // what the two threads share (web_views.cpp)
+
  private:
-  struct Shared;
   void run();
   std::shared_ptr<Shared> s_;
   std::thread thread_;
