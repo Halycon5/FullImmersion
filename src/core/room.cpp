@@ -6,7 +6,17 @@ namespace fi {
 
 Vec3 Panel::forward() const { return {std::sin(yaw), 0, -std::cos(yaw)}; }
 Vec3 Panel::right() const { return {std::cos(yaw), 0, std::sin(yaw)}; }
-Vec3 Panel::centre() const { return forward() * distance + Vec3{0, height, 0}; }
+Vec3 Panel::centre() const { return anchor + forward() * distance + Vec3{0, height, 0}; }
+
+void Panel::anchor_at(Vec3 a) {
+  Vec3 c = centre(), d = c - a;
+  float flat = std::sqrt(d.x * d.x + d.z * d.z);
+  if (flat < 0.2f) return;  // standing in it: keep the old spot
+  anchor = a;
+  yaw = std::atan2(d.x, -d.z);
+  distance = flat;
+  height = d.y;
+}
 
 Vec3 Camera::look() const {
   float cp = std::cos(pitch);
@@ -73,6 +83,10 @@ std::optional<Hit> Room::pick(const Ray& ray) const {
   return best;
 }
 
+void Room::place_on_ray(const Ray& ray, Vec3 anchor, float distance, float& yaw, float& height) {
+  place_on_ray({ray.origin - anchor, ray.dir}, distance, yaw, height);
+}
+
 void Room::place_on_ray(const Ray& ray, float distance, float& yaw, float& height) {
   // Solve |(o + t d).xz| = distance for the t > 0 that leaves the circle.
   float ox = ray.origin.x, oz = ray.origin.z, dx = ray.dir.x, dz = ray.dir.z;
@@ -92,20 +106,14 @@ void Room::place_on_ray(const Ray& ray, float distance, float& yaw, float& heigh
 }
 
 void Room::place_new(Panel& p) const {
-  Ray r{camera.pos, normalize(camera.look())};
-  if (length(Vec3{camera.pos.x, 0, camera.pos.z}) < 0.3f) {
-    place_on_ray(r, p.distance, p.yaw, p.height);
-  } else {  // away from your desk: just in front of you, where you look
-    Vec3 at = camera.pos + r.dir * 1.2f;
-    p.yaw = std::atan2(at.x, -at.z);
-    p.distance = std::clamp(length(Vec3{at.x, 0, at.z}), 0.6f, 8.0f);
-    p.height = at.y;
-  }
+  // Round where you stand, where you look: it faces you wherever you are.
+  p.anchor = camera.pos;
+  place_on_ray({{0, 0, 0}, normalize(camera.look())}, p.distance, p.yaw, p.height);
   // Step to the side until it isn't on top of another panel's middle.
   for (int tries = 0; tries < 12; ++tries) {
     bool clash = false;
     for (auto& q : panels)
-      if (std::fabs(q.yaw - p.yaw) < 0.08f && std::fabs(q.height - p.height) < 0.1f) clash = true;
+      if (length(q.centre() - p.centre()) < 0.12f) clash = true;
     if (!clash) return;
     p.yaw += (p.width * 0.35f) / p.distance;
   }
@@ -123,7 +131,8 @@ std::string Room::to_json() const {
     o += i ? ",\n    " : "\n    ";
     o += "{\"exe\": " + quote(p.exe) + ", \"title\": " + quote(p.title) + ", \"yaw\": " + number(p.yaw) +
          ", \"height\": " + number(p.height) + ", \"distance\": " + number(p.distance) +
-         ", \"width\": " + number(p.width) + ", \"aspect\": " + number(p.aspect) + "}";
+         ", \"width\": " + number(p.width) + ", \"aspect\": " + number(p.aspect) +
+         ", \"at\": [" + number(p.anchor.x) + ", " + number(p.anchor.y) + ", " + number(p.anchor.z) + "]}";
   }
   o += panels.empty() ? "]\n}\n" : "\n  ]\n}\n";
   return o;
@@ -151,6 +160,8 @@ bool Room::from_json(const std::string& text) {
       p.distance = std::clamp((float)e.num("distance", p.distance), 0.3f, 20.0f);
       p.width = std::clamp((float)e.num("width", p.width), 0.1f, 20.0f);
       p.aspect = std::clamp((float)e.num("aspect", p.aspect), 0.05f, 20.0f);
+      if (auto at = e.get("at"); at && at->kind == json::Value::Kind::Array && at->a.size() == 3)
+        p.anchor = {(float)at->a[0].n, (float)at->a[1].n, (float)at->a[2].n};
       if (!p.exe.empty()) r.panels.push_back(std::move(p));
     }
   }

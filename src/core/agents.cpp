@@ -182,6 +182,7 @@ AgentReply AgentDesk::handle(const AgentRequest& req, double now) {
     int i = find_panel(b.get("panel"));
     if (i < 0) return fail(404, "No such panel (give its index from /scene, or text from its title).");
     Panel& q = room_.panels[i];
+    if (has(b, "yaw") || has(b, "height") || has(b, "distance")) q.anchor_at(room_.camera.pos);  // round her, now
     q.yaw = deg(b, "yaw", q.yaw);
     q.height = metres(b, "height", q.height, -3, 3);
     q.distance = metres(b, "distance", q.distance, 0.4f, 8);
@@ -218,6 +219,7 @@ AgentReply AgentDesk::handle(const AgentRequest& req, double now) {
     float total = 0;
     for (int i : order) {
       Panel& q = room_.panels[i];
+      q.anchor_at(room_.camera.pos);  // the row goes round where she stands now
       if (set_distance) q.distance = distance;
       total += (q.width + gap) / q.distance;
     }
@@ -255,8 +257,10 @@ AgentReply AgentDesk::handle(const AgentRequest& req, double now) {
     n.text = t->s.substr(0, 1000);
     n.by = who;
     n.yaw = room_.camera.yaw;
+    n.anchor = room_.camera.pos;
     if (int near = find_panel(b.get("near")); near >= 0) {  // just right of the panel's top corner
       const Panel& q = room_.panels[near];
+      n.anchor = q.anchor;
       n.distance = q.distance - 0.02f;
       n.yaw = q.yaw + (q.width / 2 + n.width / 2 + 0.03f) / q.distance;
       n.height = q.height + q.panel_height() / 2 - 0.12f;

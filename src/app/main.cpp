@@ -320,7 +320,7 @@ struct App {
         } else if (drag == Drag::Move && drag_panel >= 0 && drag_panel < (int)room.panels.size()) {
           Panel& p = room.panels[drag_panel];
           float yaw, h;
-          Room::place_on_ray(renderer.ray_through(room.camera, float(local.x), float(local.y)), p.distance, yaw, h);
+          Room::place_on_ray(renderer.ray_through(room.camera, float(local.x), float(local.y)), p.anchor, p.distance, yaw, h);
           p.yaw = yaw + drag_dyaw;
           p.height = h + drag_dh;
         } else if (drag == Drag::Walk) {  // like a stick: up walks ahead
@@ -548,8 +548,9 @@ struct App {
   // Start carrying panel `i` from the pointer's ray, keeping where on it you took hold.
   void start_carry(int i, const Ray& ray) {
     Panel& p = room.panels[i];
+    p.anchor_at(room.camera.pos);  // carried, it turns to face you where you stand
     float yaw, h;
-    Room::place_on_ray(ray, p.distance, yaw, h);
+    Room::place_on_ray(ray, p.anchor, p.distance, yaw, h);
     drag_dyaw = p.yaw - yaw;
     drag_dh = p.height - h;
     drag = Drag::Move;
@@ -694,10 +695,12 @@ struct App {
       if (on_panel) {  // floating just over the top of what it's working on, side by side with any others there
         const Panel& t = room.panels[a.looking_at];
         int k = over[a.looking_at]++;
+        c.anchor = t.anchor;
         c.distance = t.distance + 0.03f;
         c.yaw = t.yaw + (float(k) * (c.width + 0.03f) - t.width / 2 + c.width / 2) / c.distance;
         c.height = t.height + t.panel_height() / 2 + Panel::kHandleGap + c.panel_height() / 2 + 0.02f;
       } else {  // a ring above the panels' band
+        c.anchor = room.camera.pos;  // round you, wherever you are
         c.yaw = a.yaw;
         c.distance = 1.9f;
         c.height = 0.62f;
@@ -709,7 +712,7 @@ struct App {
         Beam b;
         b.from = c.centre() - Vec3{0, c.panel_height() / 2, 0};
         b.to = b.from;  // a short tether down to the panel's top edge
-        b.to.y = t.height + t.panel_height() / 2;
+        b.to.y = t.anchor.y + t.height + t.panel_height() / 2;
         b.width = 0.003f;
         b.behind = true;
         b.rgba[0] = float((colour >> 16) & 255) / 255, b.rgba[1] = float((colour >> 8) & 255) / 255;
@@ -720,6 +723,7 @@ struct App {
     for (auto& n : desk.notes) {
       Panel c;
       c.exe = "note";
+      c.anchor = n.anchor;
       c.yaw = n.yaw;
       c.height = n.height;
       c.distance = n.distance;
@@ -840,7 +844,7 @@ struct App {
       p.distance = std::clamp(p.distance * std::pow(2.0f, in.stick_y * dt), 0.4f, 8.0f);
       p.width = std::clamp(p.width * std::pow(2.0f, in.stick_x * dt), 0.15f, 8.0f);
       float yaw, height;
-      Room::place_on_ray(ray, p.distance, yaw, height);
+      Room::place_on_ray(ray, p.anchor, p.distance, yaw, height);
       p.yaw = yaw + h.grab_dyaw;
       p.height = height + h.grab_dh;
       h.hit = room.pick(ray);
@@ -851,8 +855,9 @@ struct App {
     h.hit = room.pick(ray);
     auto grab = [&](int panel) {
       Panel& p = room.panels[panel];
+      p.anchor_at(head.position);  // carried, it turns to face you where you stand
       float yaw, height;
-      Room::place_on_ray(ray, p.distance, yaw, height);
+      Room::place_on_ray(ray, p.anchor, p.distance, yaw, height);
       h.grabbed = panel;
       h.grab_dyaw = p.yaw - yaw;
       h.grab_dh = p.height - height;

@@ -1,6 +1,6 @@
 // The room: the panels around you, where you're looking, and what your pointer is on.
-// You stand at the origin with your eyes at y = 0; -z is straight ahead; y is up.
-// Panels stand upright on a circle round you, facing you. No platform, no GPU: tested on its own.
+// Your desk is the origin with your eyes at y = 0; -z is straight ahead; y is up. Each panel stands upright
+// on a circle round its own anchor (where you stood when you opened or last carried it), facing that spot. No platform, no GPU: tested on its own.
 #pragma once
 #include "core/vec.h"
 #include <cmath>
@@ -20,6 +20,10 @@ struct Panel {
   float distance = 1.4f;  // metres from you
   float width = 1.0f;     // metres
   float aspect = 9.0f / 16.0f;  // height / width, from the window's size
+  Vec3 anchor;  // the spot it faces (eye height): yaw, height and distance are round this
+
+  // Round another spot, staying exactly where it is: facing `a` from now on only as it moves.
+  void anchor_at(Vec3 a);
 
   Vec3 forward() const;  // from you towards the panel, flat
   Vec3 right() const;
@@ -65,7 +69,9 @@ struct Room {
   // Where a panel at `distance` from you would go to sit on the ray: its yaw and height. The ray may start
   // anywhere (a hand); it's followed out to that distance round you, flat.
   static void place_on_ray(const Ray& ray, float distance, float& yaw, float& height);
-  // A new panel's spot: straight where you look, nudged so it doesn't sit exactly on another.
+  // The same round `anchor` (a panel's own) rather than the desk.
+  static void place_on_ray(const Ray& ray, Vec3 anchor, float distance, float& yaw, float& height);
+  // A new panel's spot: where you stand and look, facing you, nudged so it doesn't sit exactly on another.
   void place_new(Panel& p) const;
 
   std::string to_json() const;

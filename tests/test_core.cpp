@@ -132,6 +132,32 @@ static void test_place_new_steps_aside() {
   CHECK(near(a.yaw, 0) && b.yaw > 0.1f);
 }
 
+static void test_open_anywhere() {
+  // Away from the desk, turned round: a new panel is in front of you, facing you.
+  Room room;
+  room.camera.pos = {5, 0.3f, 7};
+  room.camera.yaw = kPi / 2;  // looking along +x
+  Panel p;
+  room.place_new(p);
+  Vec3 c = p.centre();
+  CHECK(near(c.x, 5 + p.distance) && near(c.z, 7) && near(c.y, 0.3f));
+  Vec3 to_you = room.camera.pos - c;
+  CHECK(dot(p.forward() * -1.0f, normalize(Vec3{to_you.x, 0, to_you.z})) > 0.99f);
+  // Seen from there, it's picked straight ahead.
+  auto hit = room.pick({room.camera.pos, {1, 0, 0}});
+  CHECK(!hit);  // not yet in the room's list
+  room.panels.push_back(p);
+  hit = room.pick({room.camera.pos, {1, 0, 0}});
+  CHECK(hit && near(hit->u, 0.5f) && near(hit->v, 0.5f));
+  // Anchored somewhere else, it stays put, and now faces there.
+  room.panels[0].anchor_at({5, 0.3f, 9});
+  CHECK(length(room.panels[0].centre() - c) < 1e-4f);
+  // And it survives a save.
+  Room back;
+  room.panels[0].exe = "x.exe";
+  CHECK(back.from_json(room.to_json()) && back.panels.size() == 1 && length(back.panels[0].centre() - c) < 1e-3f);
+}
+
 static void test_json_round_trip() {
   Room room;
   room.camera.yaw = 0.25f;
@@ -406,6 +432,7 @@ int main() {
   test_place_on_ray();
   test_place_from_a_hand();
   test_place_new_steps_aside();
+  test_open_anywhere();
   test_json_round_trip();
   test_json_rejects();
   test_reattach();

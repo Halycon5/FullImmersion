@@ -56,6 +56,7 @@ struct Note {
   std::string text, by;
   float yaw = 0, height = 0.45f, distance = 1.2f;
   float width = 0.34f;
+  Vec3 anchor;  // round where Milk stood when it was left (or the panel it's beside)
 };
 
 class AgentDesk {
