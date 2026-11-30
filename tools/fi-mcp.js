@@ -73,6 +73,28 @@ const TOOLS = [
   { name: 'room_unnote', route: ['POST', '/unnote'],
     description: 'Take a note away by its id.',
     inputSchema: { type: 'object', required: ['id'], properties: { as: AS, id: { type: 'integer' } } } },
+  { name: 'room_task', route: ['POST', '/task'],
+    description: "Show a task you're working on as a person in Milk's city: they walk to the place that fits the " +
+      'work (the terminals, the workshop, the bank...), keep busy there, and come over to her when it waits on her ' +
+      '(state "waiting"). Call it again as it changes; call room_task_done when it\'s finished. Forgotten after ' +
+      '15 minutes without a word.',
+    inputSchema: { type: 'object', required: ['title'], properties: {
+      as: AS,
+      id: { type: 'string', description: 'Yours to choose, if you have more than one task.' },
+      name: { type: 'string', description: 'The name over their head (default: yours).' },
+      title: { type: 'string', description: 'What the task is, in a few words.' },
+      state: { type: 'string', description: 'working, waiting (on Milk), idle or done.' },
+      says: { type: 'string', description: 'What you did or are doing just now.' },
+      kind: { type: 'string', enum: ['code', 'build', 'research', 'writing', 'design', 'music', 'finance', 'game', 'chat'],
+              description: 'Where in the city it works (guessed from the title if not given).' },
+      open: { type: 'string', description: 'A link (https: or claude:) that clicking them twice opens, e.g. your thread.' } } } },
+  { name: 'room_task_done', route: ['POST', '/task_done'],
+    description: 'Your task is finished: its person walks off.',
+    inputSchema: { type: 'object', properties: { as: AS, id: { type: 'string' } } } },
+  { name: 'room_npcs', route: ['GET', '/npcs'], reads: true,
+    description: "The people in Milk's city: each of Claude's tasks, where it stands and what it's doing, and the " +
+      'places each kind of work goes.',
+    inputSchema: { type: 'object', properties: {} } },
   { name: 'room_leave', route: ['POST', '/leave'],
     description: 'Leave the room (your name card goes).',
     inputSchema: { type: 'object', properties: { as: AS } } },
