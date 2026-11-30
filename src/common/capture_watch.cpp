@@ -1,5 +1,9 @@
 #include "common/capture_watch.h"
 #include "common/desktop.h"
+#include <tlhelp32.h>
+#include <algorithm>
+#include <cwctype>
+#include <iterator>
 
 namespace fi {
 
@@ -40,6 +44,34 @@ void read_apps(const std::wstring& path, std::vector<CaptureUse>& out) {
   RegCloseKey(root);
 }
 
+// The full paths of every program running now, in the consent store's spelling ('#' for '\\', lower case).
+std::vector<std::string> running_paths() {
+  std::vector<std::string> out;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return out;
+  PROCESSENTRY32W pe{sizeof pe};
+  for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+    if (!p) continue;
+    wchar_t buf[MAX_PATH * 2];
+    DWORD len = DWORD(std::size(buf));
+    if (QueryFullProcessImageNameW(p, 0, buf, &len)) {
+      std::wstring w(buf, len);
+      for (auto& c : w) c = c == L'\\' ? L'#' : wchar_t(std::towlower(c));
+      out.push_back(narrow(w));
+    }
+    CloseHandle(p);
+  }
+  CloseHandle(snap);
+  return out;
+}
+
+uint64_t filetime_now() {
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  return (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
 }  // namespace
 
 CaptureWatch::CaptureWatch() {
@@ -54,6 +86,22 @@ std::vector<CaptureUse> CaptureWatch::read_all() const {
     std::wstring base = std::wstring(kStore) + cap;
     read_apps(base, all);
     read_apps(base + L"\\NonPackaged", all);
+  }
+  // A record never stopped counts only while its program is running: a program (by its path) has to be running
+  // now; a packaged app, whose processes we can't match by path, has to have started within the last 12 hours.
+  std::vector<std::string> running;
+  bool looked = false;
+  uint64_t now = filetime_now();
+  for (CaptureUse& u : all) {
+    if (!(u.started && u.stopped < u.started)) continue;
+    if (u.key.find('#') != std::string::npos) {
+      if (!looked) running = running_paths(), looked = true;
+      std::string k = u.key;
+      for (auto& c : k) c = char(std::tolower((unsigned char)c));
+      u.running = std::find(running.begin(), running.end(), k) != running.end();
+    } else {
+      u.running = now > u.started && now - u.started < 12ull * 3600 * 10000000;
+    }
   }
   return all;
 }

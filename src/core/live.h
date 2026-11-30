@@ -17,7 +17,10 @@ struct CaptureUse {
   std::string key;          // the program as Windows names it: a path with '#' for '\', or a package's name
   uint64_t started = 0;     // FILETIME, 100 ns since 1601; 0 if never
   uint64_t stopped = 0;     // likewise; 0 (or older than `started`) while it's still capturing
-  bool capturing() const { return started != 0 && stopped < started; }
+  // Windows doesn't always write the stop (the program crashed, or updated itself mid-capture), so an open
+  // record only counts while the program is running now. The watcher fills this in.
+  bool running = true;
+  bool capturing() const { return started != 0 && stopped < started && running; }
 };
 
 // "C:#Program Files#obs-studio#bin#64bit#obs64.exe" -> "OBS"; "Microsoft.ScreenSketch_8wekyb3d8bbwe" ->

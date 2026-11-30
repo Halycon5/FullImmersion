@@ -214,7 +214,7 @@ struct App {
     logf("%s", toast.c_str());
     for (const CaptureUse& u : watch.read_all())  // what Windows says, so detection can be checked from the log
       logf("  capture record: %s started %llu stopped %llu%s", u.key.c_str(), (unsigned long long)u.started,
-           (unsigned long long)u.stopped, u.capturing() ? " (capturing)" : "");
+           (unsigned long long)u.stopped, u.capturing() ? " (capturing)" : u.stopped < u.started && !u.running ? " (never stopped, not running)" : "");
   }
 
   // Each frame: who's capturing, the badge, and (headset) the mirror filling the monitor.

@@ -542,6 +542,7 @@ static void test_live() {
       {"C:#Users#Fox#AppData#Local#Discord#app-1#Discord.exe", 300, 0},
       {"C:#Users#Fox#AppData#Local#Discord#app-2#Discord.exe", 400, 50},  // started again after stopping
       {"Microsoft.ScreenSketch_8wekyb3d8bbwe", 0, 0},                    // never
+      {"C:#Program Files#Zoom#bin#Zoom.exe", 500, 0, false},             // never stopped, but not running: stale
   };
   auto now = capturing_now(uses, "E:\\FullImmersion\\build\\Release\\FullImmersion.exe");
   CHECK(now.size() == 1 && now[0] == "Discord");
