@@ -646,7 +646,7 @@ struct App {
     AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
     AppendMenuW(around, MF_STRING | (room.scene == "none" ? MF_CHECKED : 0), kMenuSceneNone, L"Nothing (the grid)");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)around, L"Surroundings");
-    if (tv && tv->can_hang()) AppendMenuW(m, MF_STRING, kMenuTv, L"Hang the TV here");
+    if (tv && tv->can_hang()) AppendMenuW(m, MF_STRING, kMenuTv, L"Put the TV here (a wall or the floor)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuHide, L"Hide the room\tCtrl+Alt+F");
     AppendMenuW(m, MF_STRING, kMenuQuit, L"Quit FullImmersion\tCtrl+Alt+Q");
@@ -657,7 +657,7 @@ struct App {
     else if (cmd == kMenuDesk) back_to_desk();
     else if (cmd == kMenuTv) {
       if (at_room && !tv->hang(renderer.ray_through(view_cam(), float(at.x), float(at.y))))
-        MessageBoxW(hwnd, L"The TV doesn't fit there. Point at a flat stretch of wall, about 2.5 m wide.",
+        MessageBoxW(hwnd, L"The TV doesn't fit there. Point at a flat, clear stretch of wall, or at open floor.",
                     L"FullImmersion", MB_ICONINFORMATION);
     }
     else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone || cmd == kMenuSceneFlat) {

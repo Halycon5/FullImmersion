@@ -74,7 +74,8 @@ Collider solid_walls(const Scene& s);
 // near `distance` metres away; ahead (yaw 0) is avoided (the panels are ahead). Flat means flat: a window's
 // frame or a pipe in front of the wall rules it out. `c` is best solid_walls().
 std::optional<TvSpot> find_wall_for_tv(const Collider& c, Vec3 eye, float width = 2.4f, float distance = 5.0f);
-// The wall a ray (the pointer) meets, within `reach`, if a TV `width` wide fits flat on it there.
+// The wall a ray (the pointer) meets, within `reach`, if a TV `width` wide fits flat on it there; or the floor it
+// meets first, for a TV on a stand facing back along the ray, if nothing's in its way.
 std::optional<TvSpot> wall_on_ray(const Collider& c, const Ray& r, float width = 2.4f, float reach = 30.0f);
 
 // The TV's panels from its spot: the frame (a little bigger, a little behind) and the screen, `aspect` its

@@ -132,8 +132,8 @@ static void test_wall() {
   auto spot = find_wall_for_tv(c, {0, 0, 0});
   CHECK(spot.has_value());
   if (spot) {
-    CHECK(near(std::fabs(spot->centre.x), 5.96f, 0.01f) && near(spot->centre.z, 0, 0.01f));  // a side wall, square on
-    CHECK(near(spot->out.x, spot->centre.x > 0 ? -1.f : 1.f) && near(spot->centre.y, 0.15f));
+    CHECK(near(std::fabs(spot->centre.x), 5.96f, 0.01f));  // a side wall (the panels are ahead), square on
+    CHECK(near(spot->out.x, spot->centre.x > 0 ? -1.f : 1.f) && spot->width >= 2.4f && spot->width <= 4.8f);
     Panel frame, screen;
     tv_panels(*spot, 9.0f / 16, frame, screen);
     CHECK(near(length(screen.centre() - spot->centre), 0, 1e-3f));
@@ -149,7 +149,9 @@ static void test_wall() {
   // Pointing: onto the wall behind you; at the floor or the open sky, nothing.
   auto behind = wall_on_ray(c, {{0, 0, 0}, {0, 0, 1}});
   CHECK(behind && near(behind->centre.z, 5.96f, 0.01f) && near(behind->out.z, -1));
-  CHECK(!wall_on_ray(c, {{0, 0, 0}, normalize({0, -1, 0.1f})}));
+  auto stand = wall_on_ray(c, {{0, 0, 0}, normalize({0, -1, -1})});  // the floor 1.6 m ahead: on a stand
+  CHECK(stand && near(stand->centre.z, -1.6f, 0.1f) && near(stand->out.z, 1) && stand->centre.y > -0.6f);
+  CHECK(!wall_on_ray(c, {{0, 0, 0}, normalize({0, -1, 0.001f})}));  // straight down: nowhere to face
   CHECK(!wall_on_ray(c, {{0, 0, 0}, {0, 1, 0}}));
   // A pipe on the right wall rules it out; glass on the left is looked through.
   Scene s3 = room(false, true);

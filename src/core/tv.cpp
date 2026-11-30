@@ -222,36 +222,72 @@ Collider solid_walls(const Scene& s) {
 }
 
 std::optional<TvSpot> find_wall_for_tv(const Collider& c, Vec3 eye, float width, float distance) {
-  std::optional<TvSpot> best;
-  float best_score = 1e9f;
-  for (int deg = -180; deg < 180; deg += 10) {
-    if (std::abs(deg) < 50) continue;  // the panels are ahead of the desk
-    float yaw = float(deg) * kPi / 180;
-    Vec3 dir{std::sin(yaw), 0, -std::cos(yaw)};
-    Vec3 a = eye + Vec3{0, 0.15f, 0}, b = a + dir * (distance * 2.5f);
-    float along = 0;
-    Vec3 n;
-    if (!c.wall_on(a, b, along, n)) continue;
-    float d = along * distance * 2.5f;
-    if (d < 2.0f || dot(n, dir * -1.0f) < 0.85f) continue;
-    Vec3 out = normalize(Vec3{n.x, 0, n.z});
-    Vec3 p = a + dir * d;
-    if (!fits(c, p, out, width, eye)) continue;
-    float score = std::fabs(d - distance) + 0.01f * std::fabs(std::fabs(float(deg)) - 90.0f);
-    if (score < best_score) best_score = score, best = TvSpot{p + out * 0.04f, out, width};
+  // Round you in 5 degree steps, out to the first wall; along that wall and up it a little for a clear, flat
+  // stretch. Farther walls get bigger TVs (it should look the same size as one `width` wide at `distance`, up to
+  // twice as wide); if nothing that big fits anywhere, smaller ones.
+  for (float shrink : {1.0f, 0.75f, 0.55f}) {
+    std::optional<TvSpot> best;
+    float best_score = 1e9f;
+    for (int deg = -180; deg < 180; deg += 5) {
+      float yaw = float(deg) * kPi / 180;
+      Vec3 dir{std::sin(yaw), 0, -std::cos(yaw)};
+      float reach = distance * 4;
+      Vec3 a = eye + Vec3{0, 0.15f, 0}, b = a + dir * reach;
+      float along = 0;
+      Vec3 n;
+      if (!c.wall_on(a, b, along, n)) continue;
+      float d = along * reach;
+      if (d < 2.5f || dot(n, dir * -1.0f) < 0.7f) continue;
+      float w = std::clamp(width * d / distance, width, width * 2) * shrink;
+      Vec3 out = normalize(Vec3{n.x, 0, n.z}), right = flat_right(out);
+      Vec3 hit = a + dir * d;
+      for (float lift : {0.0f, 0.5f, 1.0f, 1.6f})
+        for (float slide : {0.0f, -0.6f, 0.6f, -1.2f, 1.2f, -1.8f, 1.8f, -2.4f, 2.4f}) {
+          Vec3 q = hit + right * slide + Vec3{0, lift, 0};
+          if (!c.wall_on(q + out * 0.5f, q - out * 0.5f, along, n)) continue;
+          Vec3 p = q + out * (0.5f - along);
+          if (!fits(c, p, out, w, eye)) continue;
+          float dist = length(Vec3{p.x - eye.x, 0, p.z - eye.z});
+          // Near `distance`; off to a side rather than dead ahead (the panels are there) or behind you.
+          float side = std::fabs(std::fabs(float(deg)) - 60.0f) / 60.0f;
+          float score = std::fabs(dist - distance) / distance + 0.3f * side + 0.1f * std::fabs(slide) + 0.2f * lift;
+          if (score < best_score) best_score = score, best = TvSpot{p + out * 0.04f, out, w};
+        }
+    }
+    if (best) return best;
   }
-  return best;
+  return std::nullopt;
 }
 
 std::optional<TvSpot> wall_on_ray(const Collider& c, const Ray& r, float width, float reach) {
   float along = 0;
   Vec3 n;
-  if (!c.wall_on(r.origin, r.origin + r.dir * reach, along, n)) return std::nullopt;
-  Vec3 out = normalize(Vec3{n.x, 0, n.z});
-  if (dot(out, r.dir * -1.0f) < 0.2f) return std::nullopt;
-  Vec3 p = r.origin + r.dir * (along * reach);
-  if (!fits(c, p, out, width, r.origin)) return std::nullopt;
-  return TvSpot{p + out * 0.04f, out, width};
+  if (c.wall_on(r.origin, r.origin + r.dir * reach, along, n)) {
+    Vec3 out = normalize(Vec3{n.x, 0, n.z});
+    Vec3 p = r.origin + r.dir * (along * reach);
+    if (dot(out, r.dir * -1.0f) >= 0.2f && fits(c, p, out, width, r.origin)) return TvSpot{p + out * 0.04f, out, width};
+    reach = along * reach;  // the floor, if it's this side of the wall
+  }
+  // On the floor: a TV on a stand there, facing you, its bottom a metre up.
+  float h = width * 9.0f / 16.0f;
+  for (float t = 0.5f; t < reach; t += 0.1f) {
+    Vec3 p = r.origin + r.dir * t;
+    float g = 0;
+    if (!c.ground(p.x, p.z, p.y + 0.05f, 0.15f, g)) continue;
+    Vec3 out{r.origin.x - p.x, 0, r.origin.z - p.z};
+    if (length(out) < 0.5f) return std::nullopt;  // at your feet: too near to face you
+    out = normalize(out);
+    Vec3 centre{p.x, g + 1.0f + h / 2, p.z}, right = flat_right(out);
+    for (float y : {-0.5f, 0.0f, 0.5f}) {  // nothing through it
+      Vec3 a = centre + Vec3{0, y * h, 0} - right * (width / 2), b = centre + Vec3{0, y * h, 0} + right * (width / 2);
+      float al;
+      Vec3 nn;
+      if (c.wall_on(a, b, al, nn) || c.wall_on(centre + out * 0.3f + Vec3{0, y * h, 0}, centre - out * 0.3f + Vec3{0, y * h, 0}, al, nn))
+        return std::nullopt;
+    }
+    return TvSpot{centre, out, width};
+  }
+  return std::nullopt;
 }
 
 void tv_panels(const TvSpot& s, float aspect, Panel& frame, Panel& screen) {

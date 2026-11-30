@@ -35,7 +35,7 @@ void Tv::place(const Scene& scene, const float desk[4]) {
                spot_->centre.z, spot_->out.x, spot_->out.z);
       log_(buf);
     } else {
-      log_("TV: no wall near the desk fits it; right-click a wall and choose \"Hang the TV here\"");
+      log_("TV: no wall near the desk fits it; right-click a wall and choose \"Put the TV here\"");
     }
   }
 }
