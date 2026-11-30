@@ -454,9 +454,7 @@ struct App {
         }
       }
       auto& cap = *it->second;
-      bool got = cap.poll();
-      if (got && !cap.width() && !p.url.empty()) logf("web: a frame with no size");
-      if (got && cap.width() && cap.height()) {
+      if (cap.poll() && cap.width() && cap.height()) {
         fresh.insert(p.window);
         float a = float(cap.height()) / float(cap.width());
         if (std::fabs(a - p.aspect) > 0.002f) {

@@ -40,6 +40,15 @@ the monitor mirrors what you see; right-click it to pin a window or quit.
 The cursor follows the hand that last clicked. A window partly off screen is slid on when you point into the
 part that's off, so the click lands. The log notes frames per second and our own time per frame every 5 s.
 
+**Claude artifacts in the room**: right-click empty space, **Claude artifacts**: your gallery on claude.ai, the
+link you copied, or one you opened lately. Each opens on a panel of its own, a real web page (Edge WebView2) you
+point at, click, scroll and type into like any window; a link that opens a new tab opens on a panel beside it.
+Sign in to claude.ai once in one of them (it's remembered in `%APPDATA%\FullImmersion\web`). Right-click its
+bar: Reload (F5 works too, for an artifact just republished), Back, page size, copy its link, open it in your
+browser, Close. Panels keep their page in the layout and open again next time. Agents can put one up with
+`POST /artifact {url}` (`room_artifact` over MCP; claude.ai links only). The pages' windows sit off the side of the
+desktop and off the taskbar, and Chromium is told not to stop drawing them while covered.
+
 **M3, agents in the room** (any mode): agents come in through a door on `127.0.0.1` (port 7717 up; port and a
 fresh token in `%APPDATA%\FullImmersion\agent_door.json` each time the room starts). They can read the scene,
 pin, move, unpin and arrange panels, leave notes, say what they're doing, and get a PNG of the room. They show as

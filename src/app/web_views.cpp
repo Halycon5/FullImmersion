@@ -93,7 +93,6 @@ void attach(Host& host) {
                     return S_OK;
                   }
                   h.ctl = c;
-                  t.s->say("a page's view is ready");
                   h.ctl->get_CoreWebView2(&h.view);
                   h.ctl->put_IsVisible(TRUE);
                   fit(h);
@@ -146,7 +145,6 @@ void attach(Host& host) {
                           [](ICoreWebView2* v, ICoreWebView2NavigationCompletedEventArgs* a) -> HRESULT {
                             BOOL ok = TRUE;
                             a->get_IsSuccess(&ok);
-                            if (ok) t_->s->say("a page loaded");
                             if (!ok) {
                               COREWEBVIEW2_WEB_ERROR_STATUS st{};
                               a->get_WebErrorStatus(&st);
@@ -242,8 +240,6 @@ HWND make_page(const OpenRequest& r) {
   Thread& t = *t_;
   // Off the left of the desktop: the room slides it under the cursor when you point at it, and puts it back.
   int x = GetSystemMetrics(SM_XVIRTUALSCREEN) - r.w - 400, y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  wchar_t onscreen[8];
-  if (GetEnvironmentVariableW(L"FI_WEB_ONSCREEN", onscreen, 8)) x = 0, y = 0;
   HWND hwnd = CreateWindowExW(0, L"FullImmersionWebPage", L"FullImmersion web page", WS_POPUP | WS_CLIPCHILDREN, x,
                               y, r.w, r.h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!hwnd) return nullptr;
