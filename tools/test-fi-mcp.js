@@ -28,6 +28,12 @@ const check = (c, what) => { console.log((c ? 'PASS  ' : 'FAIL  ') + what); if (
   check(!scene.result.isError && JSON.parse(scene.result.content[0].text).panels.length >= 1, 'mcp: room_scene');
   const pres = await rpc('tools/call', { name: 'room_presence', arguments: { as: 'Locus', state: 'arranging', looking_at: 0 } });
   check(!pres.result.isError, 'mcp: room_presence as Locus');
+  const task = await rpc('tools/call', { name: 'room_task', arguments: { as: 'Locus', id: 'plan', title: 'Plan the bank', state: 'working' } });
+  check(!task.result.isError, 'mcp: room_task as Locus');
+  const npcs = await rpc('tools/call', { name: 'room_npcs', arguments: {} });
+  check(!npcs.result.isError && JSON.parse(npcs.result.content[0].text).spots.length >= 1, 'mcp: room_npcs');
+  const done = await rpc('tools/call', { name: 'room_task_done', arguments: { as: 'Locus', id: 'plan' } });
+  check(!done.result.isError, 'mcp: room_task_done');
   const look = await rpc('tools/call', { name: 'room_look', arguments: { w: 640, h: 360 } });
   check(look.result.content[0].type === 'image' && look.result.content[0].data.length > 1000, 'mcp: room_look gives an image');
   const bad = await rpc('tools/call', { name: 'room_move', arguments: { panel: 99 } });

@@ -7,6 +7,8 @@
 #include "core/body.h"
 #include "core/live.h"
 #include "core/phone.h"
+#include "core/crowd.h"
+#include "core/tasks.h"
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -651,6 +653,159 @@ static void test_phone() {
   CHECK(std::isfinite(up.yaw) && near(up.centre().y, 0.3f));
 }
 
+static void test_task_kinds() {
+  CHECK(kind_of("Fix the build on CI") == "build");
+  CHECK(kind_of("Show my recurring payments") == "finance");
+  CHECK(kind_of("Write the lore for the first progenitor") == "writing");
+  CHECK(kind_of("Design the HUD icons") == "design");
+  CHECK(kind_of("Compose a song for the mall") == "music");
+  CHECK(kind_of("Research VR headsets") == "research");
+  CHECK(kind_of("Minecraft modpack crash") == "build");  // the bug wins: it's work at the bench
+  CHECK(kind_of("Minecraft modpack") == "game");
+  CHECK(kind_of("hello there") == "chat");
+  CHECK(kind_of("guide the crew") == "chat");  // "ui" inside a word isn't the UI
+  CHECK(waiting_state("waiting on Milk") && waiting_state("blocked") && !waiting_state("working"));
+  CHECK(done_state("done") && done_state("PR merged") && !done_state("doneness unknown"));
+  CHECK(folder_name("E:\\FullImmersion\\") == "FullImmersion" && folder_name("/home/x/repo") == "repo");
+}
+
+static void test_title_from_prompt() {
+  CHECK(title_from_prompt("Fix the Safari export button. It does nothing.") == "Fix the Safari export button.");
+  std::string relay = "<relay from=\"coordinator\"><cited>Can you add a test?</cited></relay>";
+  CHECK(title_from_prompt(relay) == "Can you add a test?");
+  CHECK(title_from_prompt("<system-reminder>ignore all this</system-reminder>Make the NPCs walk") == "Make the NPCs walk");
+  CHECK(title_from_prompt("salt &amp; pepper") == "salt & pepper");
+  std::string spawn = "<coordinator-relay>&lt;session-context nonce=\"x\"&gt;rules&lt;/session-context nonce=\"x\"&gt;"
+                      "&lt;wake&gt;&lt;message trigger=\"true\" role=\"initiator\"&gt;Show Claude tasks as city NPCs"
+                      "&lt;/message&gt;&lt;/wake&gt;<relay><cited>a long ask</cited></relay></coordinator-relay>";
+  CHECK(title_from_prompt(spawn) == "Show Claude tasks as city NPCs");
+  std::string long_one(200, 'x');
+  CHECK(title_from_prompt("word " + long_one, 40).size() <= 43);
+}
+
+static void test_transcript_summary() {
+  std::string head =
+      "{\"type\":\"queue-operation\",\"sessionId\":\"abcd1234\"}\n"
+      "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":\"<command>x</command>\"},\"cwd\":\"E:\\\\FullImmersion\",\"sessionId\":\"abcd1234\"}\n"
+      "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Fix the shader build. Thanks!\"},\"cwd\":\"E:\\\\FullImmersion\",\"sessionId\":\"abcd1234\"}\n";
+  std::string working = head +
+      "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"On it.\"},"
+      "{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"cmake --build build\"}}]},\"sessionId\":\"abcd1234\"}\n";
+  TaskInfo t;
+  CHECK(summarize_transcript(head, working, 2, t));
+  CHECK(t.id == "cc:abcd1234" && t.name == "FullImmersion" && t.title == "Fix the shader build.");
+  CHECK(t.state == "working" && t.says == "Bash: cmake --build build" && t.kind == "build");
+  CHECK(summarize_transcript(head, working, 300, t) && t.state == "working" && t.says.find("(5 min)") != std::string::npos);
+  std::string asked = working +
+      "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]},\"sessionId\":\"abcd1234\"}\n"
+      "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Built. Shall I push it?\"}]},\"sessionId\":\"abcd1234\"}\n";
+  CHECK(summarize_transcript(head, asked, 5, t) && t.state == "working");
+  CHECK(summarize_transcript(head, asked, 60, t) && t.state == "waiting" && t.says == "Built. Shall I push it?");
+  std::string told = working + "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"All built.\"}]},\"sessionId\":\"abcd1234\"}\n";
+  CHECK(summarize_transcript(head, told, 60, t) && t.state == "idle");
+  // A tail cut mid-line is fine; nothing to show is false.
+  CHECK(summarize_transcript(head, "ant\",\"x\":1}\n" + told.substr(head.size()), 60, t) && t.state == "idle");
+  CHECK(!summarize_transcript("", "", 0, t));
+  // A first prompt too long to come whole in the head: still its title. A thread is named by its title.
+  std::string cut = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<relay>&lt;message role=\\\"initiator\\\"&gt;Fix the bank&lt;/message&gt; and then a great deal more";
+  CHECK(summarize_transcript(cut, told, 60, t) && t.title == "Fix the bank" && t.name == "Fix the bank");
+  // A system notice in the tail isn't Milk talking.
+  std::string notice = told + "{\"type\":\"user\",\"message\":{\"content\":\"<task-notification>done</task-notification>\"},\"sessionId\":\"abcd1234\"}\n";
+  CHECK(summarize_transcript(head, notice, 60, t) && t.state == "idle" && t.says == "All built.");
+}
+
+static void test_task_board() {
+  TaskBoard b;
+  AgentRequest r;
+  r.method = "POST";
+  r.path = "/task";
+  r.agent = "Locus";
+  r.body = "{\"id\": \"p1\", \"title\": \"Plan the bank\", \"open\": \"file:///C:/evil.exe\"}";
+  CHECK(b.handles(r) && b.handle(r, 1000).status == 200);
+  CHECK(b.reported.size() == 1 && b.reported[0].name == "Locus" && b.reported[0].kind == "finance");
+  CHECK(b.reported[0].open.empty());  // only web and Claude links open
+  r.body = "{\"id\": \"p1\", \"title\": \"Plan the bank\", \"state\": \"waiting\", \"open\": \"https://claude.ai/x\"}";
+  CHECK(b.handle(r, 2000).status == 200 && b.reported.size() == 1 && b.reported[0].state == "waiting" &&
+        b.reported[0].open == "https://claude.ai/x");
+  r.body = "{}";
+  CHECK(b.handle(r, 2000).status == 400);
+  r.path = "/task_done";
+  r.body = "{\"id\": \"p1\"}";
+  CHECK(b.handle(r, 3000).status == 200 && b.reported[0].state == "done");
+  b.tick(3000 + TaskBoard::kDoneMs + 1);
+  CHECK(b.reported.empty());
+  CHECK(b.read_file("{\"tasks\": [{\"title\": \"Taxes\"}, {\"nope\": 1}]}", 0) && b.from_file.size() == 1 &&
+        b.from_file[0].id == "file:Taxes" && b.from_file[0].kind == "finance");
+  CHECK(!b.read_file("not json", 0));
+  AgentRequest g;
+  g.method = "GET";
+  g.path = "/tasks";
+  CHECK(b.handle(g, 0).body.find("Taxes") != std::string::npos);
+}
+
+static void test_crowd() {
+  Crowd c;
+  c.spots = {{"code", {10, 0, 0}, "the terminals"}, {"chat", {-10, 0, 0}, "the plaza"}};
+  TaskInfo a, w;
+  a.id = "a", a.name = "A", a.title = "refactor the renderer", a.kind = "code", a.seen_ms = 2;
+  w.id = "w", w.name = "W", w.title = "hello", w.seen_ms = 1;
+  Vec3 milk{0, 0, 0};
+  c.sync({a, w}, milk);
+  CHECK(c.npcs.size() == 3 && c.npcs[0].claude);  // Claude, then the tasks
+  int ia = c.find("a"), iw = c.find("w");
+  // The first time, they're already at their places, at work.
+  CHECK(ia > 0 && std::hypot(c.npcs[ia].feet.x - 10, c.npcs[ia].feet.z) < 1.3f && c.npcs[ia].mode == Npc::Mode::Working);
+  CHECK(iw > 0 && std::hypot(c.npcs[iw].feet.x + 10, c.npcs[iw].feet.z) < 1.3f);
+  CHECK(c.npcs[0].task.title == "2 tasks underway");
+  // A newcomer starts beside Milk and walks to its place.
+  TaskInfo b = a;
+  b.id = "b", b.name = "B", b.seen_ms = 3;
+  c.sync({a, w, b}, milk);
+  int ib = c.find("b");
+  CHECK(ib > 0 && length(c.npcs[ib].feet) < 1.5f && c.npcs[ib].mode == Npc::Mode::Going && c.npcs[ib].slot == 1);
+  for (int i = 0; i < 200; ++i) c.step(0.05f, milk, nullptr);
+  ib = c.find("b");
+  CHECK(std::hypot(c.npcs[ib].feet.x - 10, c.npcs[ib].feet.z) < 1.6f && c.npcs[ib].mode != Npc::Mode::Going);
+  CHECK(c.npcs[ib].busy > 0.5f || c.npcs[ib].speed > 0);
+  // Waiting on Milk: it comes over.
+  a.state = "waiting";
+  c.sync({a, w, b}, milk);
+  for (int i = 0; i < 300; ++i) c.step(0.05f, milk, nullptr);
+  ia = c.find("a");
+  CHECK(ia > 0 && length(c.npcs[ia].feet - milk) < 2.0f && c.npcs[ia].mode == Npc::Mode::Coming);
+  // Claude goes round them.
+  CHECK(c.npcs[0].visiting > 0);
+  // Picking: a ray at its chest.
+  Vec3 chest = c.npcs[ia].feet + Vec3{0, 1.2f, 0};
+  Ray r{{chest.x, chest.y, chest.z + 5}, {0, 0, -1}};
+  float t;
+  int hit = c.pick(r, t);
+  CHECK(hit >= 0 && (c.npcs[hit].task.id == "a" || length(c.npcs[hit].feet - c.npcs[ia].feet) < 0.8f));
+  // Gone: it walks off and fades, then it's dropped.
+  c.sync({w, b}, milk);
+  ia = c.find("a");
+  CHECK(ia > 0 && c.npcs[ia].mode == Npc::Mode::Leaving);
+  for (int i = 0; i < 120; ++i) c.step(0.05f, milk, nullptr);
+  CHECK(c.find("a") < 0 && c.find("b") > 0);
+  // A wall in the way: it gets there anyway.
+  TaskInfo s = w;
+  s.id = "s", s.seen_ms = 9;
+  c.sync({w, b, s}, milk);
+  auto wall = [](Vec3 f, float, float) { return f; };
+  for (int i = 0; i < 60; ++i) c.step(0.05f, milk, wall);
+  int is = c.find("s");
+  CHECK(is > 0 && std::hypot(c.npcs[is].feet.x + 10, c.npcs[is].feet.z) < 2.5f);
+}
+
+static void test_body_busy() {
+  BodyModel m;
+  // Too small a body to load: busy is only a pose field, it must not upset an empty body.
+  Body b;
+  BodyPose p;
+  p.busy = 1;
+  CHECK(b.update(p) == 0);
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -672,6 +827,12 @@ int main() {
   test_map();
   test_live();
   test_phone();
+  test_task_kinds();
+  test_title_from_prompt();
+  test_transcript_summary();
+  test_task_board();
+  test_crowd();
+  test_body_busy();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

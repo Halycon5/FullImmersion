@@ -79,6 +79,17 @@ struct SVO { float4 pos : SV_Position; float2 uv : TEXCOORD0; float3 wp : TEXCOO
 SVO vs_scene(SVI i) {
   SVO o; o.pos = mul(view_proj, float4(i.pos, 1)); o.uv = i.uv; o.wp = i.pos; o.n = i.nrm; return o;
 }
+// The crowd: a body's posed frame, turned and set down (rows: a 3x4 matrix), dithered by how much it's there.
+cbuffer CrowdCB : register(b3) {
+  float4 c_row0, c_row1, c_row2;
+  float4 c_fade;  // x: 0..1
+};
+SVO vs_crowd(SVI i) {
+  float4 p = float4(i.pos, 1);
+  float3 w = float3(dot(c_row0, p), dot(c_row1, p), dot(c_row2, p));
+  float3 n = float3(dot(c_row0.xyz, i.nrm), dot(c_row1.xyz, i.nrm), dot(c_row2.xyz, i.nrm));
+  SVO o; o.pos = mul(view_proj, float4(w, 1)); o.uv = i.uv; o.wp = w; o.n = n; return o;
+}
 Texture2D stex : register(t1); SamplerState swrap : register(s1);
 float4 ps_scene(SVO i) : SV_Target {
   float4 t = stex.Sample(swrap, i.uv);
@@ -102,6 +113,12 @@ float4 ps_scene(SVO i) : SV_Target {
     light += s_lrgb[k].rgb * fall * fall * lam * 1.6;
   }
   return float4(lerp(c * light, s_fog.rgb, haze), 1);
+}
+float4 ps_crowd(SVO i) : SV_Target {
+  uint2 q = uint2(i.pos.xy) & 3;  // a 4x4 ordered dither: fading, it thins out evenly
+  static const float bayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+  clip(c_fade.x - (bayer[q.y * 4 + q.x] + 0.5) / 16);
+  return ps_scene(i);
 }
 
 // Six vertices: the picture (0..5); then the handle (6..11).
@@ -248,6 +265,9 @@ bool Renderer::init(HWND hwnd, ID3D11Device* device) {
   auto vsc = compile("vs_scene", "vs_5_0"), psc = compile("ps_scene", "ps_5_0");
   winrt::check_hresult(device_->CreateVertexShader(vsc->GetBufferPointer(), vsc->GetBufferSize(), nullptr, vs_scene_.put()));
   winrt::check_hresult(device_->CreatePixelShader(psc->GetBufferPointer(), psc->GetBufferSize(), nullptr, ps_scene_.put()));
+  auto vcr = compile("vs_crowd", "vs_5_0"), pcr = compile("ps_crowd", "ps_5_0");
+  winrt::check_hresult(device_->CreateVertexShader(vcr->GetBufferPointer(), vcr->GetBufferSize(), nullptr, vs_crowd_.put()));
+  winrt::check_hresult(device_->CreatePixelShader(pcr->GetBufferPointer(), pcr->GetBufferSize(), nullptr, ps_crowd_.put()));
   D3D11_INPUT_ELEMENT_DESC layout[] = {
       {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -266,6 +286,8 @@ bool Renderer::init(HWND hwnd, ID3D11Device* device) {
   winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, cb_panel_.put()));
   bd.ByteWidth = sizeof(float) * 4 * 23;
   winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, cb_scene_.put()));
+  bd.ByteWidth = sizeof(float) * 4 * 4;
+  winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, cb_crowd_.put()));
 
   D3D11_SAMPLER_DESC smd{};
   smd.Filter = D3D11_FILTER_ANISOTROPIC;  // panels are usually seen at an angle
@@ -413,6 +435,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   if (has_scene()) draw_scene(v.pos);
   for (int i = 0; i < kBodies; ++i)
     if (bodies_[i].shown && bodies_[i].ready) draw_body(i);
+  if (!crowd_vbs_.empty() && !crowd_members_.empty()) draw_crowd(v);
   ctx_->OMSetDepthStencilState(ds_test_.get(), 0);  // beams and panels: hidden behind walls, never hiding them
 
   auto put = [&](const ItemCB& ic) {
@@ -847,6 +870,87 @@ void Renderer::draw_body(int slot) {
   ctx_->PSSetShaderResources(1, 1, &none);
   ID3D11SamplerState* wrap = wrap_.get();
   ctx_->PSSetSamplers(1, 1, &wrap);
+  ctx_->IASetInputLayout(nullptr);
+  ID3D11Buffer* nb = nullptr;
+  ctx_->IASetVertexBuffers(0, 1, &nb, &stride, &offset);
+}
+
+void Renderer::set_crowd(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 4>>& colours,
+                         const std::vector<std::pair<uint32_t, uint32_t>>& ranges,
+                         const std::vector<std::vector<SceneVertex>>& frames) {
+  crowd_vbs_.clear();
+  crowd_ib_ = nullptr;
+  crowd_colours_ = colours;
+  crowd_ranges_ = ranges;
+  if (indices.empty() || frames.empty()) return;
+  D3D11_BUFFER_DESC bd{};
+  bd.Usage = D3D11_USAGE_IMMUTABLE;
+  bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+  bd.ByteWidth = UINT(indices.size() * 4);
+  D3D11_SUBRESOURCE_DATA sd{indices.data()};
+  winrt::check_hresult(device_->CreateBuffer(&bd, &sd, crowd_ib_.put()));
+  bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  for (auto& f : frames) {
+    if (f.empty()) continue;
+    bd.ByteWidth = UINT(f.size() * sizeof(SceneVertex));
+    D3D11_SUBRESOURCE_DATA vd{f.data()};
+    winrt::com_ptr<ID3D11Buffer> vb;
+    winrt::check_hresult(device_->CreateBuffer(&bd, &vd, vb.put()));
+    crowd_vbs_.push_back(vb);
+  }
+}
+
+void Renderer::draw_crowd(const View& v) {
+  UINT stride = sizeof(SceneVertex), offset = 0;
+  ctx_->IASetIndexBuffer(crowd_ib_.get(), DXGI_FORMAT_R32_UINT, 0);
+  ctx_->IASetInputLayout(scene_layout_.get());
+  ctx_->VSSetShader(vs_crowd_.get(), nullptr, 0);
+  ctx_->PSSetShader(ps_crowd_.get(), nullptr, 0);
+  ID3D11Buffer* ccb = cb_crowd_.get();
+  ctx_->VSSetConstantBuffers(3, 1, &ccb);
+  ctx_->PSSetConstantBuffers(3, 1, &ccb);
+  ctx_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+  ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
+  float cb[4 * 23];
+  memcpy(cb, scene_cb_, sizeof cb);
+  if (!has_scene()) {  // the plain grid: as draw_body lights it
+    memset(cb, 0, sizeof cb);
+    cb[0] = 0.55f, cb[1] = 0.55f, cb[2] = 0.6f, cb[4] = 0.25f, cb[5] = 0.25f, cb[6] = 0.28f;
+    cb[8] = 0.3f, cb[9] = 0.8f, cb[10] = 0.5f, cb[12] = 0.4f, cb[13] = 0.4f, cb[14] = 0.4f;
+  }
+  bool miss = false;
+  ID3D11ShaderResourceView* white = texture(L"", "white", miss);
+  ctx_->PSSetShaderResources(1, 1, &white);
+  for (auto& m : crowd_members_) {
+    if (m.fade <= 0.02f) continue;
+    // Far off, or behind the eye (allowing for its size): not drawn.
+    Vec3 mid = m.feet + Vec3{0, 0.9f, 0}, to = mid - v.pos;
+    if (dot(to, to) > 70.0f * 70.0f || dot(to, v.fwd) < -1.2f) continue;
+    ID3D11Buffer* vb = crowd_vbs_[size_t(std::clamp(m.frame, 0, int(crowd_vbs_.size()) - 1))].get();
+    ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    // Frames face as yaw 0; this one turns by -yaw round y (as Body places itself: qy(pi - yaw)).
+    Quat q = quat_axis_angle({0, 1, 0}, -m.yaw);
+    Vec3 ex = rotate(q, {1, 0, 0}), ey = rotate(q, {0, 1, 0}), ez = rotate(q, {0, 0, 1});
+    float rows[16] = {ex.x, ey.x, ez.x, m.feet.x, ex.y, ey.y, ez.y, m.feet.y, ex.z, ey.z, ez.z, m.feet.z,
+                      std::clamp(m.fade, 0.0f, 1.0f), 0, 0, 0};
+    D3D11_MAPPED_SUBRESOURCE mp;
+    ctx_->Map(cb_crowd_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mp);
+    memcpy(mp.pData, rows, sizeof rows);
+    ctx_->Unmap(cb_crowd_.get(), 0);
+    for (size_t i = 0; i < crowd_ranges_.size() && i < crowd_colours_.size(); ++i) {
+      float* t = &cb[20 + 64];
+      const auto& c = crowd_colours_[i];
+      for (int k = 0; k < 3; ++k) t[k] = c[k] + (m.tint[k] * (0.35f + 0.65f * c[k]) - c[k]) * m.tint_mix;
+      t[3] = 1, t[4] = 0, t[5] = t[6] = t[7] = 0;
+      D3D11_MAPPED_SUBRESOURCE ms;
+      ctx_->Map(cb_scene_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms);
+      memcpy(ms.pData, cb, sizeof cb);
+      ctx_->Unmap(cb_scene_.get(), 0);
+      ctx_->DrawIndexed(crowd_ranges_[i].second, crowd_ranges_[i].first, 0);
+    }
+  }
+  ID3D11ShaderResourceView* none = nullptr;
+  ctx_->PSSetShaderResources(1, 1, &none);
   ctx_->IASetInputLayout(nullptr);
   ID3D11Buffer* nb = nullptr;
   ctx_->IASetVertexBuffers(0, 1, &nb, &stride, &offset);

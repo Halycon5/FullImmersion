@@ -26,6 +26,9 @@
 // Going live (src/core/live.h): while something captures the screen, viewers see the room, and a "LIVE" badge
 // that captures leave out shows at the top of the monitor for Milk alone. Ctrl+Alt+L goes round: automatic,
 // always on, off. In the headset, the mirror fills the monitor while live, so viewers see what she sees.
+// M6: Claude's tasks walk the city as sophonts (src/app/npcs.h): one for each Claude Code session on this PC,
+// each agent at the door and each task reported to it, plus Claude itself going round them. Click one for its
+// card; click again to open it.
 // Windows slid under the pointer go back where they were when it leaves them (src/app/passthrough.h).
 //
 // Shops: signs round the city, each a board of programs, folders, links and scripts (src/app/shops_app.h; the
@@ -37,6 +40,7 @@
 #include "app/live_overlay.h"
 #include "common/capture_watch.h"
 #include "core/live.h"
+#include "app/npcs.h"
 #include "app/passthrough.h"
 #include "app/phone_screen.h"
 #include "app/renderer.h"
@@ -79,6 +83,13 @@ constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
 constexpr UINT kMenuShopEdit = 1990, kMenuShopScripts = 1991, kMenuShopHere = 2000;  // + the shop
 
 std::wstring data_dir() {
+  // FI_DATA_DIR: another folder for the layout, log and door (a test copy beside Milk's own).
+  wchar_t own[MAX_PATH];
+  DWORD n = GetEnvironmentVariableW(L"FI_DATA_DIR", own, MAX_PATH);
+  if (n > 0 && n < MAX_PATH) {
+    CreateDirectoryW(own, nullptr);
+    return own;
+  }
   PWSTR p = nullptr;
   std::wstring dir;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p))) dir = std::wstring(p) + L"\\FullImmersion";
@@ -218,6 +229,7 @@ struct App {
   std::vector<Panel> extras;  // this frame's agent cards and notes, drawn like panels
   std::vector<ID3D11ShaderResourceView*> extra_pictures;
   std::vector<Beam> agent_beams;
+  Npcs npcs;  // Claude's tasks as people in the city (src/app/npcs.h)
 
   // --- shops ---
   std::unique_ptr<ShopFront> shops;
@@ -557,6 +569,7 @@ struct App {
           start_carry(hit->panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
           break;
         }
+        if (!hit && npcs.click(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) break;
         if (!hit) take_keys();
         if (twice && !hit) {  // a double-click on the floor: walk there
           if (auto p = floor_at(local)) {
@@ -615,6 +628,7 @@ struct App {
         map_on = false;
         if (shops) shops->place(false, {}, 0, floor);
         logf("scene none");
+        place_npc_spots(floor);
       }
       if (tv) tv->place(scene, desk_spot);
       return;
@@ -636,6 +650,7 @@ struct App {
          narrow(asset_dir).c_str());
     if (tv) tv->place(scene, desk_spot);
     settle();
+    place_npc_spots(floor);
   }
   bool load_map(float floor, std::string& err) {
     std::wstring dir = asset_dir + L"\\map";
@@ -689,6 +704,25 @@ struct App {
   float floor_here() const {
     if (vr && xr) return xr->floor_y();
     return room.scene == "city8" ? -1.6f : -1.2f;  // walking a city: standing height
+  }
+
+  // Where Milk stands: her feet on the floor.
+  Vec3 milk_feet() const {
+    if (vr && xr) return {head.position.x, rig.pos.y + xr->floor_y(), head.position.z};
+    return room.camera.pos + Vec3{0, floor_here(), 0};
+  }
+  // A step for an NPC: along the map's floors and round its walls, or kept in the apartment.
+  Vec3 npc_walk(Vec3 feet, float dx, float dz) const {
+    if (!collider.empty()) return collider.walk(feet, dx, dz);
+    Vec3 to{feet.x + dx, feet.y, feet.z + dz};
+    if (renderer.has_scene()) scene.clamp_to_floor(to);
+    return to;
+  }
+  void place_npc_spots(float floor) {
+    npcs.place_spots(scene, [this, floor](float x, float z, float top, float& y) {
+      if (collider.empty()) return y = floor, true;
+      return collider.ground(x, z, top, 8, y);
+    }, floor);
   }
 
   void keep_in_room(Vec3& p) {
@@ -1035,6 +1069,10 @@ struct App {
       if (req.method == "GET" && req.path == "/look") return look(req);
       if (req.method == "GET" && req.path == "/shops" && shops) return AgentReply{200, "application/json", shops->json()};
       if (auto r = boards.handle(req)) return *r;
+      if (AgentReply nr; npcs.handle(req, now, milk_feet(), nr)) {
+        if (nr.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
+        return nr;
+      }
       AgentReply r = desk.handle(req, now);
       if (r.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
       if (desk.changed) {
@@ -1098,6 +1136,9 @@ struct App {
       extras.push_back(c);
       extra_pictures.push_back(pic);
     }
+    npcs.frame(now, milk_feet(), vr ? head.position : view_cam().pos, desk.agents,
+               [this](Vec3 feet, float dx, float dz) { return npc_walk(feet, dx, dz); }, renderer, *cards, extras,
+               extra_pictures);
     cards->sweep();
     boards.frame(now, desk.agents, extras, extra_pictures);
   }
@@ -1270,6 +1311,11 @@ struct App {
     bool title = sel_down && on_live_picture(h.hit) && on_title_bar(win_of(room.panels[h.hit->panel]), h.hit->u, h.hit->v);
     if (h.hit && (sq_down || (sel_down && (h.hit->handle || title)))) {
       grab(h.hit->panel);
+      return;
+    }
+
+    if (!h.hit && sel_down && npcs.click(ray)) {  // an NPC: its card, or (again) its task
+      xr->pulse(i, 0.01f, 0.3f);
       return;
     }
 
@@ -1554,7 +1600,8 @@ struct App {
     hover.reset();
     bool on_phone = false;
     if (visible && drag == Drag::None && cursor_in_room(local)) {
-      on_phone = phone_pick(renderer.ray_through(view_cam(), float(local.x), float(local.y))).has_value();
+      Ray r = renderer.ray_through(view_cam(), float(local.x), float(local.y));
+      on_phone = phone_pick(r).has_value();
       if (!on_phone) {
         hover = pick_at(local);
         if (auto s = shop_at(mouselook ? middle() : local); s && (!hover || s->t < hover->t)) {
@@ -1562,6 +1609,9 @@ struct App {
           if (shops) shops->hover(s);
         }
       }
+      npcs.hover(hover || on_phone ? nullptr : &r);
+    } else {
+      npcs.hover(nullptr);
     }
     if (!on_live_picture(hover) && !on_phone && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       pass->close();  // the pointer has left the picture: the room takes the mouse back
@@ -1675,6 +1725,23 @@ struct App {
     if (CompareFileTime(&w, &look_written) == 0) return;
     logf("body: your look changed; wearing it");
     load_body();
+  }
+  // The city's NPCs (Claude's tasks) wear the simple body (assets\body\body.fibody), posed ahead of time.
+  void load_crowd() {
+    std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
+    std::ifstream f(root + L"\\body\\body.fibody", std::ios::binary);
+    if (!f) {
+      logf("no NPC body (assets\\body\\body.fibody): make one with tools\\vrm_to_fibody.py");
+      return;
+    }
+    std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    BodyModel m;
+    std::string err;
+    if (!m.read(bytes, err)) {
+      logf("NPC body: %s", err.c_str());
+      return;
+    }
+    if (!npcs.load(m, renderer)) logf("NPC body: nothing to pose");
   }
   void load_steps() {
     std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
@@ -1890,6 +1957,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   std::wstring dir = data_dir();
   app.layout_path = dir + L"\\layout.json";
   bool headless_run = false, capture_check_run = false;
+  app.npcs.set_dir(dir);
+  app.npcs.log = [](const char* line) { logf("%s", line); };
   {
     int n = 0;
     LPWSTR* a = CommandLineToArgvW(GetCommandLineW(), &n);
@@ -2040,6 +2109,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.apply_scene(app.floor_here());
   app.load_body();
   app.load_steps();
+  app.load_crowd();
   if (app.collider.empty()) app.keep_in_room(app.room.camera.pos);
   if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
   else reattach(app.room.panels, app.open_windows());

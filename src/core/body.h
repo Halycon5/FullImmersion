@@ -44,6 +44,7 @@ struct BodyPose {
   float speed = 0;     // m/s over the ground
   float dt = 0;        // seconds since the last
   bool first_person = true;  // your own eyes are in its head: the head (and all on it) folded away
+  float busy = 0;            // 0..1: standing at work, hands forward on something, head down to it (NPCs)
 };
 
 class Body {
