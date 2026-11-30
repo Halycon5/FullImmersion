@@ -146,7 +146,8 @@ struct App {
   // Your body, and how you see it: from its eyes, or (V) from behind.
   Body body;
   bool third_person = false, v_was_down = false;
-  bool mouselook = false;  // Num-: the cursor is locked away and the mouse turns your head
+  bool mouselook = false;
+  float follow = 2.4f;  // how far behind you the camera is, in third person (the wheel, on nothing)  // Num-: the cursor is locked away and the mouse turns your head
   Vec3 last_feet;
   bool have_feet = false;
   float body_speed = 0;
@@ -351,6 +352,15 @@ struct App {
           drag_from = local;
         }
         touch();
+      } else if (msg == WM_MOUSEWHEEL && drag == Drag::Move && drag_panel >= 0 &&
+                 drag_panel < (int)room.panels.size()) {  // carrying: the wheel pushes it away or brings it near
+        Panel& p = room.panels[drag_panel];
+        p.distance = std::clamp(p.distance * std::pow(1.12f, float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA), 0.4f, 12.0f);
+        float yaw, h;
+        Room::place_on_ray(renderer.ray_through(view_cam(), float(local.x), float(local.y)), p.anchor, p.distance, yaw, h);
+        p.yaw = yaw + drag_dyaw;
+        p.height = h + drag_dh;
+        touch();
       } else if ((msg == WM_LBUTTONUP && drag != Drag::Walk) || (msg == WM_MBUTTONUP && drag == Drag::Walk)) {
         drag = Drag::None;
         drag_panel = -1;
@@ -422,8 +432,8 @@ struct App {
           else p.width = std::clamp(p.width * std::pow(1.08f, steps), 0.15f, 8.0f);
         } else if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
           room.camera.fov_y = std::clamp(room.camera.fov_y * std::pow(0.93f, steps), 0.35f, 1.9f);
-        } else {
-          walk_by(steps * 0.3f, 0);
+        } else if (!hit) {  // on nothing: back out of your eyes to behind you, and further, or in again
+          zoom(steps);
         }
         touch();
         break;
@@ -1212,6 +1222,7 @@ struct App {
                         std::ios::binary);
         if (!w) continue;
         steps_of[k].emplace_back((std::istreambuf_iterator<char>(w)), std::istreambuf_iterator<char>());
+        soften(steps_of[k].back(), 0.3f);
         ++loaded;
       }
     logf("footsteps: %d sounds", loaded);
@@ -1240,15 +1251,46 @@ struct App {
     }
   }
   // Where the picture is seen from: your eyes, or a little behind and above you.
+  // A WAV's samples scaled down (PlaySound has no volume of its own). 8- and 16-bit PCM; others are left be.
+  static void soften(std::string& wav, float gain) {
+    if (wav.size() < 12 || wav.compare(0, 4, "RIFF") || wav.compare(8, 4, "WAVE")) return;
+    int bits = 0;
+    for (size_t at = 12; at + 8 <= wav.size();) {
+      uint32_t n;
+      memcpy(&n, &wav[at + 4], 4);
+      size_t body = at + 8, end = std::min(wav.size(), body + size_t(n));
+      if (!wav.compare(at, 4, "fmt ") && n >= 16) {
+        uint16_t fmt, b;
+        memcpy(&fmt, &wav[body], 2);
+        memcpy(&b, &wav[body + 14], 2);
+        bits = fmt == 1 ? b : 0;
+      } else if (!wav.compare(at, 4, "data")) {
+        if (bits == 16)
+          for (size_t i = body; i + 2 <= end; i += 2) {
+            int16_t v;
+            memcpy(&v, &wav[i], 2);
+            v = int16_t(float(v) * gain);
+            memcpy(&wav[i], &v, 2);
+          }
+        else if (bits == 8)
+          for (size_t i = body; i < end; ++i)
+            wav[i] = char(uint8_t(128 + (float(uint8_t(wav[i])) - 128) * gain));
+        return;
+      }
+      at = body + n + (n & 1);
+    }
+  }
+
   Camera view_cam() const {
     Camera c = room.camera;
     if (!third_person || vr) return c;
     Vec3 back{-std::sin(c.yaw), 0, std::cos(c.yaw)};
-    Vec3 want = c.pos + back * 2.4f + Vec3{0, 0.35f, 0};
+    float up = 0.35f * std::min(1.0f, follow / 2.4f) + std::max(0.0f, follow - 2.4f) * 0.15f;
+    Vec3 want = c.pos + back * follow + Vec3{0, up, 0};
     // Not through a wall: as far back as there's room.
     if (!collider.empty() && collider.blocked({c.pos.x, c.pos.y, c.pos.z}, want, 0.3f)) {
-      for (float d = 2.2f; d > 0.4f; d -= 0.2f) {
-        Vec3 w = c.pos + back * d + Vec3{0, 0.35f * d / 2.4f, 0};
+      for (float d = follow - 0.2f; d > 0.4f; d -= 0.2f) {
+        Vec3 w = c.pos + back * d + Vec3{0, up * d / follow, 0};
         if (!collider.blocked(c.pos, w, 0.3f)) {
           want = w;
           break;
@@ -1299,6 +1341,18 @@ struct App {
       SetCursorPos(m.x, m.y);
       touch();
     }
+  }
+
+  void zoom(float steps) {
+    if (vr) return;
+    if (!third_person) {
+      if (steps < 0) third_person = true, follow = 0.9f;
+    } else {
+      follow *= std::pow(0.82f, steps);
+      if (follow < 0.7f) third_person = false;
+      follow = std::clamp(follow, 0.7f, 8.0f);
+    }
+    touch();
   }
 
   void take_keys() {  // a click on the room's empty space: the keyboard comes to it, for walking
