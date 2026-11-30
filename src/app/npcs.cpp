@@ -241,6 +241,26 @@ bool Npcs::handle(const AgentRequest& req, double now, Vec3 milk, AgentReply& re
     reply = {200, "application/json", "{\"ok\": true, \"kind\": " + json::quote(kind) + "}"};
     return true;
   }
+  if (req.path == "/npcs" && req.method == "GET") {  // who's where, doing what (for agents, and for looking)
+    std::string body = "{\"npcs\": [";
+    const char* modes[] = {"going", "working", "idle", "coming", "leaving", "visiting"};
+    for (size_t i = 0; i < crowd_.npcs.size(); ++i) {
+      const Npc& n = crowd_.npcs[i];
+      char at[160];
+      std::snprintf(at, sizeof at, ", \"mode\": \"%s\", \"at\": [%.1f, %.1f, %.1f], \"to\": [%.1f, %.1f, %.1f]",
+                    modes[int(n.mode)], n.feet.x, n.feet.y, n.feet.z, n.goal.x, n.goal.y, n.goal.z);
+      body += (i ? ", " : "") + task_json(n.task).insert(task_json(n.task).size() - 1, at);
+    }
+    body += "], \"spots\": [";
+    for (size_t i = 0; i < crowd_.spots.size(); ++i) {
+      char at[160];
+      std::snprintf(at, sizeof at, "%s{\"kind\": \"%s\", \"at\": [%.1f, %.1f, %.1f]}", i ? ", " : "",
+                    crowd_.spots[i].kind.c_str(), crowd_.spots[i].at.x, crowd_.spots[i].at.y, crowd_.spots[i].at.z);
+      body += at;
+    }
+    reply = {200, "application/json", body + "]}"};
+    return true;
+  }
   if (!board_.handles(req)) return false;
   reply = board_.handle(req, now);
   return true;
@@ -391,7 +411,7 @@ void Npcs::frame(double now, Vec3 milk, Vec3 eye, const std::vector<Agent>& agen
   // Their tags: over their heads, turned to Milk; nearer ones (and Claude, and the one picked) only.
   for (auto& n : crowd_.npcs) {
     if (n.fade < 0.3f) continue;
-    Vec3 top = n.feet + Vec3{0, head_height_ + 0.42f, 0};
+    Vec3 top = n.feet + Vec3{0, head_height_ + 0.3f, 0};
     float d = std::hypot(top.x - eye.x, top.z - eye.z);
     bool picked = n.task.id == selected_;
     if (d > 35 && !picked && !n.claude) continue;

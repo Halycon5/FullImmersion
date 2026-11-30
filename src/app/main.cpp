@@ -1294,7 +1294,6 @@ struct App {
     renderer.set_body(0, &m.indices, colours, ranges, m.vertices.size());
     logf("body: %zu joints, %zu vertices, %zu triangles", m.joints.size(), m.vertices.size(), m.indices.size() / 3);
     body.set_model(std::move(m));
-    npcs.log = [](const char* line) { logf("%s", line); };
     npcs.load(body.model(), renderer);
     const char* kinds[7] = {"concrete", "metal", "wood", "glass", "soft", "soft", "stone"};
     int loaded = 0;
@@ -1495,6 +1494,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   std::wstring dir = data_dir();
   app.layout_path = dir + L"\\layout.json";
   app.npcs.set_dir(dir);
+  app.npcs.log = [](const char* line) { logf("%s", line); };
   bool headless_run = false;
   {
     int n = 0;
