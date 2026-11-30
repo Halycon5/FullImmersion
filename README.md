@@ -58,6 +58,23 @@ whose card allows it get `room_scene`, `room_look`, `room_arrange` and the rest.
 
 `tools\e2e_m3.bat` tests the door and the MCP server end to end (it never touches the mouse or keyboard).
 
+**Shops** (any mode): signs standing round the city, each a menu board of programs, folders, links and scripts.
+Point at a line and click (or pull the trigger): it opens, and the window it opens comes up as a panel in front
+of you. The list is yours, in `%APPDATA%\FullImmersion\shops.json`, written with a starter set the first time
+(a workshop of dev tools, a script kiosk, an arcade, a records office and comms) and read again whenever you save
+it; the format is at the top of `src/core/shops.h`.
+
+| Do | How |
+|---|---|
+| Open something | Click its line on a shop's board |
+| Move a shop | Stand where you want it, right-click empty space, **Shops**, **Put ... here** |
+| Change what's sold | **Shops**, **Edit the shop list**: add a line with `name` and `run` (a program, folder, link or script) |
+| Add a script | Drop a `.ps1`, `.bat`, `.cmd`, `.py` or `.js` in `%APPDATA%\FullImmersion\scripts`: it shows on the Script Kiosk |
+
+Scripts open in a console that stays up (`"keep_open": false` closes it); `"admin": true` asks Windows for
+administrator rights; `"pin": false` leaves the window where Windows puts it. Agents can read the list
+(`GET /shops`) but can't open anything from it.
+
 **S0, the spikes** (done). Three small programs that proved the hard parts on Milk's PC (Windows 11, RTX 3060,
 Bigscreen Beyond on SteamVR) before the real app is built:
 

@@ -8,11 +8,14 @@ enable_testing()
 
 # fi_core: the room itself (panels, pointing, layouts). No platform, no GPU: builds and tests anywhere.
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
-            src/core/body.cpp)
+            src/core/body.cpp src/core/shops.cpp)
 target_include_directories(fi_core PUBLIC src)
 add_executable(fi_tests tests/test_core.cpp)
 target_link_libraries(fi_tests PRIVATE fi_core)
 add_test(NAME core COMMAND fi_tests)
+add_executable(fi_shop_tests tests/test_shops.cpp)
+target_link_libraries(fi_shop_tests PRIVATE fi_core)
+add_test(NAME shops COMMAND fi_shop_tests)
 
 if(NOT WIN32)
   message(STATUS "Not Windows: building the core and its tests only.")
@@ -48,7 +51,8 @@ add_executable(FullImmersion WIN32
   src/app/passthrough.cpp
   src/app/xr.cpp
   src/app/agent_door.cpp
-  src/app/cards.cpp)
+  src/app/cards.cpp
+  src/app/shops_app.cpp)
 target_link_libraries(FullImmersion PRIVATE fi_core fi_common openxr_loader d3dcompiler shell32 ole32 ws2_32 bcrypt winmm
                       windowscodecs)
 
