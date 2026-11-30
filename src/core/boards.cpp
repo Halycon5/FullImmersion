@@ -297,6 +297,7 @@ Board bank_from_era(const json::Value* accounts, const json::Value* recurring, c
       // Era's warnings carry advice for agents after a dash; the board shows the part for Milk.
       for (const char* cut : {" \xE2\x80\x94 ", " - "})
         if (size_t at = s.find(cut); at != std::string::npos) s = s.substr(0, at);
+      if (size_t u = s.find("Unknown Institution"); u != std::string::npos) s.replace(u, 19, "one of your banks");
       if (s.find("Upgrade") != std::string::npos || s.find("plan") != std::string::npos) continue;  // sales, not news
       if (s.size() > 90) s = s.substr(0, 89) + "\xE2\x80\xA6";
       if (warned.insert(s).second && b.warnings.size() < 4) b.warnings.push_back(s);
@@ -333,7 +334,7 @@ Board bank_from_era(const json::Value* accounts, const json::Value* recurring, c
                                                std::fabs(av->n - v) > 0.005)
           r.note += (r.note.empty() ? "" : ", ") + money(av->n, ccy) + " available";
         int64_t at = parse_iso(a.str("balance_as_of"));
-        if (at > 0 && (oldest < 0 || at < oldest)) oldest = at;
+        if (at > 0 && std::fabs(v) > 0.005 && (oldest < 0 || at < oldest)) oldest = at;  // the figures that count
         if (card) {
           r.value = money(v, ccy) + " owed";
           r.tone = v > 0.005 ? Tone::Bad : Tone::Dim;
@@ -351,6 +352,13 @@ Board bank_from_era(const json::Value* accounts, const json::Value* recurring, c
       auto rank = [](const BoardRow& r) { return r.tone == Tone::Good ? 0 : r.tone == Tone::Bad ? 1 : 2; };
       return rank(x) < rank(y);
     });
+    // Empty accounts folded into one line, so the ones with money in them stand out.
+    size_t empties = size_t(std::count_if(sec.rows.begin(), sec.rows.end(), [](auto& r) { return r.tone == Tone::Dim; }));
+    if (empties > 1) {
+      sec.rows.erase(std::remove_if(sec.rows.begin(), sec.rows.end(), [](auto& r) { return r.tone == Tone::Dim; }),
+                     sec.rows.end());
+      sec.rows.push_back({std::to_string(empties) + " more accounts", money(0), "all empty", Tone::Dim});
+    }
     BoardSection tot{"In all", {}};
     for (auto& [ccy, v] : cash) tot.rows.push_back({"Cash", money(v, ccy), "", v > 0 ? Tone::Good : Tone::Dim});
     for (auto& [ccy, v] : owed) tot.rows.push_back({"Cards owed", money(v, ccy), "", v > 0 ? Tone::Bad : Tone::Dim});
@@ -359,7 +367,7 @@ Board bank_from_era(const json::Value* accounts, const json::Value* recurring, c
         tot.rows.push_back({"After cards", money(v - owed[ccy], ccy), "", v - owed[ccy] >= 0 ? Tone::Good : Tone::Bad});
     if (!tot.rows.empty()) b.sections.push_back(tot);
     if (!sec.rows.empty()) b.sections.push_back(sec);
-    if (oldest > 0) b.subtitle = "Balances from " + short_date(iso_utc(oldest));
+    if (oldest > 0) b.subtitle = "Balances as of " + short_date(iso_utc(oldest));
   }
 
   if (cashflow) {
@@ -487,16 +495,19 @@ Board tasks_board(const json::Value* snap, const std::vector<LiveAgent>& agents,
 }
 
 BoardPlace default_place(const std::string& id, int index) {
-  // Ahead of the desk, a little to either side, a hand above eye height and turned to face the desk.
   BoardPlace p;
-  float side = id == "bank" ? -1.0f : id == "tasks" ? 1.0f : (index % 2 ? 1.0f : -1.0f);
-  int row = id == "bank" || id == "tasks" ? 0 : 1 + index / 2;
-  p.x = side * (2.0f + 2.8f * row);
-  p.z = -4.0f;
-  p.y = 0.35f;
-  p.width = 2.4f;
-  // Facing the desk: its face points from it back to the origin.
-  p.yaw = std::atan2(-p.x, p.z) * 180 / kPi;
+  p.width = 2.2f;
+  if (id == "bank") {
+    p.x = -1.6f, p.y = 0.2f, p.z = -2.75f, p.yaw = 180;  // facing the desk
+  } else if (id == "tasks") {
+    p.x = -0.2f, p.y = 0.2f, p.z = -4.8f, p.yaw = 90;  // facing across the street
+  } else {
+    // Others in a row further along, facing the desk.
+    p.x = -1.6f + 2.6f * float(index + 1);
+    p.z = -7.0f;
+    p.y = 0.4f;
+    p.yaw = std::atan2(-p.x, p.z) * 180 / kPi;
+  }
   return p;
 }
 

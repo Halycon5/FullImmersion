@@ -9,6 +9,7 @@
 //       era\cashflow.json   this month's money in and out (insights__get_cash_flow_summary, month_to_date)
 //       tasks.json          {"as_of", "tasks": [{"title", "state", "detail"?, "who"?}]}
 //       <id>.board.json     any board ready-made, in the shape board_to_json writes
+//       places.json         where boards stand, by id: {"bank": {"x", "y", "z", "yaw", "width"}, ...}
 //   - Agents through the door: POST /board {id, title, sections, ...} (a board in that same shape).
 // The app reads the folder every few seconds, and shows how old each board's data is, so a board that stopped
 // being refreshed says so rather than looking current.
@@ -82,7 +83,8 @@ std::string short_date(const std::string& iso);
 // A bank's shouting merchant line made readable: "WITHDRAWAL TRANSFER TO LOAN 0001" -> "Transfer to loan 0001".
 std::string tidy_merchant(const std::string& raw);
 
-// The default spots for the two boards round the desk, if they say nothing of their own.
+// The default spots round the desk, if neither places.json nor the board says: in City 8's neon hall the bank
+// hangs on the glass shop's front and the task board on its side, along the street.
 BoardPlace default_place(const std::string& id, int index);
 
 }  // namespace fi

@@ -43,6 +43,7 @@ class BoardsView {
   std::vector<Board> from_files_;          // the bank, any ready-made boards
   std::optional<json::Value> tasks_snap_;  // tasks.json
   std::map<std::string, Painted> painted_;
+  std::map<std::string, BoardPlace> places_;  // places.json: where boards stand, by id
   std::string seen_;  // the folders' files and times when last read
   double next_read_ = 0;
   std::vector<std::string> ids_up_;

@@ -80,6 +80,7 @@ void BoardsView::reload() {
     sig += narrow(d) + "|";
     stamp(d + L"\\era\\*.json", sig);
     stamp(d + L"\\tasks.json", sig);
+    stamp(d + L"\\places.json", sig);
     stamp(d + L"\\*.board.json", sig);
   }
   if (sig == seen_) return;
@@ -94,14 +95,6 @@ void BoardsView::reload() {
          hc = read_json(d + L"\\era\\cashflow.json", c);
     if (!ha && !hr && !hc) continue;
     Board b = bank_from_era(ha ? &a : nullptr, hr ? &r : nullptr, hc ? &c : nullptr);
-    // An era\place.json beside them moves it ({"x","y","z","yaw","width"}).
-    json::Value p;
-    if (read_json(d + L"\\era\\place.json", p) && p.kind == json::Value::Kind::Object) {
-      BoardPlace pl;
-      pl.x = float(p.num("x", 0)), pl.y = float(p.num("y", 0)), pl.z = float(p.num("z", 0));
-      pl.yaw = float(p.num("yaw", 0)), pl.width = float(p.num("width", pl.width));
-      b.place = pl;
-    }
     from_files_.push_back(std::move(b));
     break;
   }
@@ -110,6 +103,19 @@ void BoardsView::reload() {
     if (read_json(d + L"\\tasks.json", t)) {
       tasks_snap_ = std::move(t);
       break;
+    }
+  }
+  // Where boards stand, if not where they'd go by themselves: places.json, {"<id>": {"x","y","z","yaw","width"}}.
+  places_.clear();
+  for (auto it = dirs_.rbegin(); it != dirs_.rend(); ++it) {  // earlier folders win
+    json::Value p;
+    if (!read_json(*it + L"\\places.json", p) || p.kind != json::Value::Kind::Object) continue;
+    for (auto& [id, v] : p.o) {
+      if (v.kind != json::Value::Kind::Object) continue;
+      BoardPlace pl;
+      pl.x = float(v.num("x", 0)), pl.y = float(v.num("y", 0)), pl.z = float(v.num("z", 0));
+      pl.yaw = float(v.num("yaw", 0)), pl.width = std::clamp(float(v.num("width", pl.width)), 0.3f, 12.0f);
+      places_[id] = pl;
     }
   }
   // Ready-made boards; the same id in an earlier folder wins.
@@ -154,7 +160,9 @@ void BoardsView::frame(double now_ms, const std::vector<Agent>& agents, std::vec
     ids_up_.push_back(b->id);
     Painted& p = painted_[b->id];
     if (!paint(*b, now_s, p)) continue;
-    BoardPlace pl = b->place ? *b->place : default_place(b->id, b->id == "bank" || b->id == "tasks" ? 0 : extra++);
+    int slot = b->id == "bank" || b->id == "tasks" ? 0 : extra++;
+    auto placed = places_.find(b->id);
+    BoardPlace pl = placed != places_.end() ? placed->second : b->place ? *b->place : default_place(b->id, slot);
     Panel c;
     c.exe = "board";
     c.title = b->title;

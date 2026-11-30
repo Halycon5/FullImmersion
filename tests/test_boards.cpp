@@ -51,6 +51,7 @@ static void test_merchants() {
 
 // Shaped like Era's own answers (made-up numbers).
 static const char* kAccounts = R"({"warnings":["Data from Chase may be out of date — Refresh the connection with x.",
+ "Data from Unknown Institution may be out of date \u2014 Refresh it.",
  "8 account(s) are visible; Upgrade to Automate to show them."],
  "accounts":[
   {"name":"CHECKING","institution":"Test CU","type":"Checking","account_mask":"1111",
@@ -63,6 +64,7 @@ static const char* kAccounts = R"({"warnings":["Data from Chase may be out of da
   {"name":"OLD CARD","institution":"Chase","type":"CreditCard","account_mask":"4444",
    "balance":{"current":900,"currency":"USD"},"archive":{"archived":true}},
   {"name":"HIDDEN","type":"Checking","balance":{"currency":"USD"},"visibility":"user_excluded"},
+  {"name":"EMPTY","type":"Savings","balance":{"current":0,"currency":"USD"},"simulation_mode":"live"},
   {"name":"PRACTICE","type":"Brokerage","balance":{"current":5000,"currency":"USD"},"simulation_mode":"paper"}
  ],"as_of":"2026-11-30T20:26:06+00:00"})";
 
@@ -86,15 +88,17 @@ static void test_bank() {
   Board b = bank_from_era(&a, &r, &c);
   CHECK(b.id == "bank" && b.as_of == "2026-11-30T20:26:06+00:00");
   // Warnings: the part for Milk only, and no sales pitch.
-  CHECK(b.warnings.size() == 1 && b.warnings[0] == "Data from Chase may be out of date");
+  CHECK(b.warnings.size() == 2 && b.warnings[0] == "Data from Chase may be out of date");
+  CHECK(b.warnings.size() == 2 && b.warnings[1] == "Data from one of your banks may be out of date");
 
   auto* bal = section(b, "Balances");
   CHECK(bal && bal->rows.size() == 3);  // not the archived card, the withheld one, or the practice account
+  CHECK(b.subtitle == "Balances as of Nov 29");
   if (bal && bal->rows.size() == 3) {
     CHECK(bal->rows[0].label == "Checking \xC2\xB7\xC2\xB7" "1111" && bal->rows[0].value == "$250.50");
     CHECK(bal->rows[0].note == "Test CU, $200.00 available" && bal->rows[0].tone == Tone::Good);
     CHECK(bal->rows[1].value == "$100.25 owed" && bal->rows[1].tone == Tone::Bad);
-    CHECK(bal->rows[2].tone == Tone::Dim);  // the empty savings last
+    CHECK(bal->rows[2].tone == Tone::Dim && bal->rows[2].label == "2 more accounts");  // the empty ones, folded
   }
   auto* all = section(b, "In all");
   CHECK(all && all->rows.size() == 3);
@@ -160,13 +164,12 @@ static void test_round_trip() {
 }
 
 static void test_default_places() {
-  BoardPlace bank = default_place("bank", 0), tasks = default_place("tasks", 1);
-  CHECK(bank.x < 0 && tasks.x > 0 && bank.z < 0);
-  // Each faces the desk: its face points back towards the origin.
-  float yb = bank.yaw * kPi / 180;
-  Vec3 face{std::sin(yb), 0, -std::cos(yb)};
-  Vec3 to_desk = normalize(Vec3{-bank.x, 0, -bank.z});
-  CHECK(dot(face, to_desk) > 0.999f);
+  BoardPlace bank = default_place("bank", 0), other = default_place("garden", 0);
+  CHECK(bank.z < 0 && bank.yaw == 180);
+  // Others face the desk: their face points back towards the origin.
+  float y = other.yaw * kPi / 180;
+  Vec3 face{std::sin(y), 0, -std::cos(y)};
+  CHECK(dot(face, normalize(Vec3{-other.x, 0, -other.z})) > 0.999f);
 }
 
 int main() {
