@@ -65,12 +65,16 @@ def read_gma(data, source):
             take(name, blob, source)
 
 
-for item in sorted(os.listdir(WORKSHOP)):
-    for f in os.listdir(os.path.join(WORKSHOP, item)):
-        raw = open(os.path.join(WORKSHOP, item, f), 'rb').read()
-        if raw[:4] != b'GMAD':
-            raw = lzma.decompress(raw, format=lzma.FORMAT_ALONE)
-        read_gma(raw, item)
+def scan_workshop():
+    for item in sorted(os.listdir(WORKSHOP)):
+        for f in os.listdir(os.path.join(WORKSHOP, item)):
+            raw = open(os.path.join(WORKSHOP, item, f), 'rb').read()
+            if raw[:4] != b'GMAD':
+                raw = lzma.decompress(raw, format=lzma.FORMAT_ALONE)
+            read_gma(raw, item)
+
+
+scan_workshop()
 print('from the addons:', len(found))
 
 
@@ -115,12 +119,30 @@ def read_vpk(dir_path):
                 take(folder + '/' + name + '.' + ext, blob, os.path.basename(stem))
 
 
-for v in ['hl2_textures_dir.vpk', 'hl2_misc_dir.vpk', 'content_hl2_dir.vpk', 'content_cstrike_dir.vpk']:
-    p = os.path.join(SOURCEENGINE, v)
-    if os.path.exists(p):
-        read_vpk(p)
-        print('after', v, len(found))
+def scan_vpks():
+    for v in ['hl2_textures_dir.vpk', 'hl2_misc_dir.vpk', 'content_hl2_dir.vpk', 'content_cstrike_dir.vpk']:
+        p = os.path.join(SOURCEENGINE, v)
+        if os.path.exists(p):
+            read_vpk(p)
+            print('after', v, len(found))
 
+
+scan_vpks()
+
+# Materials that are only a .vmt (blends, patched "_c17" / "_cheap" copies) name their picture with
+# $basetexture: fetch those and save them under the material's name.
+import re
+alias = {}
+for n in sorted(wanted - set(found)):
+    m = re.search(r'"?\$basetexture"?\s+"?([^"\s]+)', vmts.get(n, ''), re.I)
+    if m:
+        alias[n] = base(m.group(1))
+wanted |= set(alias.values())
+scan_workshop()
+scan_vpks()
+for n, t in alias.items():
+    if t in found and n not in found:
+        found[n] = found[t]
 # VMTs whose $basetexture names another file: fetch those by their own names next time round.
 BPP = {0: 4, 1: 4, 2: 3, 3: 3, 12: 4, 16: 4, 11: 4}
 
@@ -189,7 +211,7 @@ for n, (src, v) in sorted(found.items()):
         made += 1
     except Exception as e:
         failed.append('%s (%s)' % (n, e))
-missing = sorted(wanted - set(found))
+missing = sorted(n for n in wanted - set(found) if n not in alias.values())
 json.dump({'made': made, 'failed': failed, 'missing': missing,
            'vmt': {n: t for n, t in vmts.items()}}, open(os.path.join(OUT, 'textures.json'), 'w'), indent=0)
 print('made', made, 'failed', len(failed), 'still missing', len(missing))
