@@ -132,7 +132,7 @@ static void test_wall() {
   auto spot = find_wall_for_tv(c, {0, 0, 0});
   CHECK(spot.has_value());
   if (spot) {
-    CHECK(near(std::fabs(spot->centre.x), 5.96f, 0.01f));  // a side wall (the panels are ahead), square on
+    CHECK(near(std::fabs(spot->centre.x), 5.88f, 0.01f));  // a side wall (the panels are ahead), square on
     CHECK(near(spot->out.x, spot->centre.x > 0 ? -1.f : 1.f) && spot->width >= 2.4f && spot->width <= 4.8f);
     Panel frame, screen;
     tv_panels(*spot, 9.0f / 16, frame, screen);
@@ -148,7 +148,7 @@ static void test_wall() {
   CHECK(left && left->centre.x < 0);
   // Pointing: onto the wall behind you; at the floor or the open sky, nothing.
   auto behind = wall_on_ray(c, {{0, 0, 0}, {0, 0, 1}});
-  CHECK(behind && near(behind->centre.z, 5.96f, 0.01f) && near(behind->out.z, -1));
+  CHECK(behind && near(behind->centre.z, 5.88f, 0.01f) && near(behind->out.z, -1));
   auto stand = wall_on_ray(c, {{0, 0, 0}, normalize({0, -1, -1})});  // the floor 1.6 m ahead: on a stand
   CHECK(stand && near(stand->centre.z, -1.6f, 0.1f) && near(stand->out.z, 1) && stand->centre.y > -0.6f);
   CHECK(!wall_on_ray(c, {{0, 0, 0}, normalize({0, -1, 0.001f})}));  // straight down: nowhere to face
@@ -159,11 +159,20 @@ static void test_wall() {
     if (b.texture == "glasswindow") b.shade = Shade::Glow;
   Collider c3 = solid_walls(s3);
   auto spot3 = find_wall_for_tv(c3, {0, 0, 0});
-  CHECK(spot3 && spot3->centre.x < -5.9f);
+  CHECK(spot3 && spot3->centre.x < -5.8f);
   Collider c4;
   c4.build(s3);  // all of it, glass too: the pane would carry the TV
   auto spot4 = find_wall_for_tv(c4, {0, 0, 0});
-  CHECK(spot4 && spot4->centre.x > -5.9f && spot4->centre.x < 0);
+  CHECK(spot4 && spot4->centre.x > -5.8f && spot4->centre.x < 0);
+  // An open square, its walls 40 m off: a TV on a stand a few metres away beats a speck on a far wall.
+  Scene open;
+  open.box("floor", {-41, -1.8f, -41}, {41, -1.6f, 41});
+  open.box("wall", {40, -1.6f, -40}, {40.2f, 6, 40});
+  Collider co;
+  co.build(open);
+  auto st = find_wall_for_tv(co, {0, 0, 0});
+  CHECK(st && length(st->centre) < 6 && near(st->centre.y, -0.6f + 2.4f * 9 / 32, 0.01f));
+  CHECK(st && dot(st->out, normalize(Vec3{-st->centre.x, 0, -st->centre.z})) > 0.99f);  // facing you
   // Too near a corner for a 2.4 m screen.
   CHECK(!wall_on_ray(c, {{0, 0, 0}, normalize({5.5f, 0, -6})}));
 }

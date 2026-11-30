@@ -1,5 +1,6 @@
 #include "app/tv.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -127,7 +128,12 @@ void Tv::update(HWND own) {
         return std::fabs(a.u0 - b.u0) < 0.02f && std::fabs(a.v0 - b.v0) < 0.02f && std::fabs(a.u1 - b.u1) < 0.02f &&
                std::fabs(a.v1 - b.v1) < 0.02f;
       };
-      if (close(r, candidate_)) crop_ = r;  // the same twice running: settled
+      if (close(r, candidate_) && !close(r, crop_)) {  // the same twice running: settled
+        crop_ = r;
+        char buf[120];
+        snprintf(buf, sizeof buf, "TV: picture %.2f %.2f to %.2f %.2f of the window", r.u0, r.v0, r.u1, r.v1);
+        log_(buf);
+      }
       candidate_ = r;
     }
   }
