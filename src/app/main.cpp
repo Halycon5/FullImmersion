@@ -434,7 +434,7 @@ struct App {
   void update_windows() {
     fresh.clear();
     for (auto& p : room.panels) {
-      if (!p.window) continue;
+      if (!p.window || (headless && p.url.empty())) continue;  // headless: our own web pages only, none of yours
       HWND w = win_of(p);
       if (!IsWindow(w)) {
         logf("window gone: %s", p.exe.c_str());
@@ -465,7 +465,7 @@ struct App {
         }
       }
     }
-    if (now_ms() - last_reattach > 2000) {
+    if (!headless && now_ms() - last_reattach > 2000) {
       last_reattach = now_ms();
       bool missing = std::any_of(room.panels.begin(), room.panels.end(), [](auto& p) { return p.window == 0; });
       if (missing && reattach(room.panels, open_windows()) > 0) logf("found windows again");
@@ -1746,6 +1746,8 @@ struct App {
     if (vr) return vr_frame();
     if (headless) {  // only agents' requests and their pictures
       move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, 1 / 60.f, !third_person, room.camera.pos);
+      web_frame();
+      update_windows();
       agents_frame();
       if (now_ms() > quit_at) running = false;
       Sleep(15);
