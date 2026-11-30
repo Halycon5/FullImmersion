@@ -33,10 +33,12 @@
 #include "common/capture_watch.h"
 #include "core/live.h"
 #include "app/passthrough.h"
+#include "app/phone_screen.h"
 #include "app/renderer.h"
 #include "app/xr.h"
 #include "core/map.h"
 #include "core/body.h"
+#include "core/phone.h"
 #include <mmsystem.h>
 #include "common/capture.h"
 #include "common/input.h"
@@ -60,7 +62,7 @@ using namespace fi;
 
 namespace {
 
-constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive = 4;
+constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive = 4, kHotkeyPhone = 5;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
                kMenuSceneNone = 5, kMenuSceneFlat = 6;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
@@ -169,6 +171,11 @@ struct App {
   std::optional<Hit> hover;  // what the cursor is on now
   std::set<uint64_t> fresh;  // windows with a new picture this frame
 
+  // --- your phone: Discord in your hand (src/core/phone.h, src/app/phone_screen.h) ---
+  Phone phone;
+  std::unique_ptr<PhoneScreen> phone_screen;
+  bool p_was_down = false;
+
   // --- agents (M3) ---
   AgentDesk desk{room};
   AgentDoor door;
@@ -189,6 +196,7 @@ struct App {
     HWND button_down = nullptr, right_down = nullptr;  // a real window holding this hand's button
     float scroll = 0;                                   // stick scroll not sent yet, in wheel units
     std::optional<Hit> hit;
+    std::optional<Hit> phone_hit;  // on the phone's screen instead
   } hands[2];
   int mouse_hand = 1;  // the hand the cursor follows: the last one to click (the right to begin with)
   Pose head;
@@ -449,6 +457,23 @@ struct App {
       return;
     }
 
+    if (auto ph = phone_pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) {
+      // On the phone: Discord's mouse. (Aiming with your head, a click gives the cursor back first.)
+      bool press = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN;
+      if (mouselook) {
+        if (!press) return;
+        set_mouselook(false);
+      }
+      if (pass->line_up(phone_window(), ph->u, ph->v)) {
+        switch (msg) {
+          case WM_MOUSEMOVE: pass->send_move(); break;
+          case WM_MOUSEWHEEL: pass->send_wheel(GET_WHEEL_DELTA_WPARAM(wp), false); break;
+          case WM_MOUSEHWHEEL: pass->send_wheel(GET_WHEEL_DELTA_WPARAM(wp), true); break;
+          default: pass->send_button(msg); break;
+        }
+      }
+      return;
+    }
     auto hit = pick_at(local);
     bool title = false;  // on a window's title bar: the room's, to carry the panel by
     if (on_live_picture(hit)) {
@@ -808,6 +833,80 @@ struct App {
     logf(visible ? "room shown" : "room hidden");
   }
 
+  // --- the phone ---
+  // P (the room has the keys) or Ctrl+Alt+P anywhere: out, up to your face, away. Headset: the left hand's A
+  // (not on a window), out or away; it sits in that hand and the right hand points at it.
+  void phone_next() {
+    if (headless) return;
+    if (vr) phone.state = phone.out() ? Phone::State::Away : Phone::State::Held;
+    else phone.next();
+    if (phone.out()) {
+      if (!phone_screen) phone_screen = std::make_unique<PhoneScreen>(device.get());
+      phone_screen->wake(logf);
+    } else if (phone_screen && pass->target() == phone_screen->window()) {
+      pass->close();
+    }
+    logf(phone.state == Phone::State::Away ? "phone away" : phone.state == Phone::State::Held ? "phone out" : "phone up");
+  }
+  void phone_update(float dt) {
+    phone.update(dt);
+    if (!phone_screen) return;
+    if (!phone.visible()) {
+      phone_screen->sleep();
+      return;
+    }
+    phone_screen->update(logf);
+    phone.aspect = phone_screen->aspect();
+  }
+  HWND phone_window() const {
+    return phone.visible() && phone_screen && phone_screen->picture() ? phone_screen->window() : nullptr;
+  }
+  std::optional<Hit> phone_pick(const Ray& ray) const {
+    if (!phone_window()) return std::nullopt;
+    return phone.pick(ray);
+  }
+  void add_phone(std::vector<PanelDraw>& draws, bool hovered, bool picture_elsewhere) {
+    if (!phone.visible()) return;
+    PanelDraw c;  // the case: a dark slab
+    c.panel = &phone.body();
+    c.bare = true;
+    draws.push_back(c);
+    PanelDraw s;
+    s.panel = &phone.screen();
+    s.bare = true;
+    s.picture = phone_screen ? phone_screen->picture() : nullptr;
+    s.hovered = hovered;
+    s.picture_elsewhere = picture_elsewhere && s.picture;
+    draws.push_back(s);
+  }
+  // A hand pointing at the phone: it's Discord's mouse, as on any window.
+  void vr_phone_mouse(int i, HandState& h, const XrHand& in, bool sel_down, bool alt_down, float dt) {
+    HWND target = phone_window();
+    if ((h.button_down && h.button_down != target) || (h.right_down && h.right_down != target)) return;
+    if (sel_down || alt_down) {
+      mouse_hand = i;
+      raise_and_focus(target);
+    }
+    if (i != mouse_hand || !cursor_to(target, h.phone_hit->u, h.phone_hit->v)) return;
+    if (sel_down) {
+      pass->send_button(WM_LBUTTONDOWN);
+      h.button_down = target;
+      xr->pulse(i, 0.01f, 0.3f);
+    }
+    if (alt_down) {
+      pass->send_button(WM_RBUTTONDOWN);
+      h.right_down = target;
+      xr->pulse(i, 0.01f, 0.3f);
+    }
+    h.scroll += in.stick_y * dt * 12.0f * WHEEL_DELTA;
+    if (std::fabs(in.stick_y) < 0.15f) h.scroll = 0;
+    if (std::fabs(h.scroll) >= WHEEL_DELTA / 4) {
+      int step = int(h.scroll);
+      pass->send_wheel(step, false);
+      h.scroll -= float(step);
+    }
+  }
+
   // --- agents ---
   void open_door(const std::wstring& dir) {
     cards = std::make_unique<Cards>(device.get());
@@ -1013,6 +1112,19 @@ struct App {
     }
 
     h.hit = room.pick(ray);
+    h.phone_hit.reset();
+    if (i == 0 && alt_down && !on_live_picture(h.hit)) {  // the left hand's A, not on a window: the phone
+      phone_next();
+      return;
+    }
+    if (i != 0) {
+      if (auto ph = phone_pick(ray); ph && (!h.hit || ph->t <= h.hit->t)) {
+        h.phone_hit = ph;
+        h.hit.reset();
+        vr_phone_mouse(i, h, in, sel_down, alt_down, dt);
+        return;
+      }
+    }
     auto grab = [&](int panel) {
       Panel& p = room.panels[panel];
       p.anchor_at(head.position);  // carried, it turns to face you where you stand
@@ -1066,7 +1178,8 @@ struct App {
   // The sticks, when their hand isn't busy: the left walks where you look, the right turns you a step a flick.
   void vr_move(const XrFrame& f) {
     auto busy = [&](int i) {
-      return hands[i].grabbed >= 0 || hands[i].button_down || hands[i].right_down || on_live_picture(hands[i].hit);
+      return hands[i].grabbed >= 0 || hands[i].button_down || hands[i].right_down || on_live_picture(hands[i].hit) ||
+             hands[i].phone_hit;
     };
     const XrHand& l = f.hands[0];
     if (!busy(0) && (std::fabs(l.stick_x) > 0.15f || std::fabs(l.stick_y) > 0.15f)) {
@@ -1128,6 +1241,8 @@ struct App {
         move_body(Vec3{head.position.x, rig.pos.y + xr->floor_y(), head.position.z} - ahead * 0.12f, room.camera.yaw,
                   f.dt, true);
       }
+      phone_update(f.dt);
+      if (f.hands[0].tracked) phone.place_in_hand(f.hands[0].aim, head.position);
       for (int i = 0; i < 2; ++i) vr_hand(i, f.hands[i], f.dt);
       vr_move(f);
       std::vector<HWND> keep;  // windows a hand is on or holds stay lined up; the rest go home
@@ -1136,6 +1251,7 @@ struct App {
         if (h.right_down) keep.push_back(h.right_down);
         if (h.hit && !h.hit->handle && h.hit->panel < (int)room.panels.size())
           keep.push_back(win_of(room.panels[h.hit->panel]));
+        if (h.phone_hit && phone_window()) keep.push_back(phone_window());
       }
       pass->all_home(keep);
     }
@@ -1150,9 +1266,11 @@ struct App {
       Beam b;
       b.from = ray.origin;
       auto& hit = hands[i].hit;
-      b.to = ray.origin + ray.dir * (hit ? hit->t : 2.0f);
-      if (!hit) b.rgba[3] = 0.35f;
+      auto& on_phone = hands[i].phone_hit;
+      b.to = ray.origin + ray.dir * (hit ? hit->t : on_phone ? on_phone->t : 2.0f);
+      if (!hit && !on_phone) b.rgba[3] = 0.35f;
       beams.push_back(b);
+      if (on_phone) dots.push_back({b.to - phone.screen().forward() * 0.002f, phone.screen().yaw});
       if (hit && !hit->handle) {
         const Panel& p = room.panels[hit->panel];
         dots.push_back({b.to + p.out() * 0.002f, p.yaw});
@@ -1167,8 +1285,14 @@ struct App {
       return length(room.panels[a].centre() - head.position) < length(room.panels[b].centre() - head.position);
     });
     size_t budget = xr->max_layers() > 1 + dots.size() ? xr->max_layers() - 1 - dots.size() : 0;
+    // The phone's screen first: it's the nearest thing there is.
+    bool phone_layer = live && phone_window() && budget > 0;
+    if (phone_layer) --budget;
     if (order.size() > budget) order.resize(budget);
     std::vector<PanelLayer> layers;
+    if (phone_layer)
+      layers.push_back({uint64_t(uintptr_t(phone_window())) | (1ull << 63), &phone.screen(), phone_screen->picture(),
+                        phone_screen->width(), phone_screen->height(), phone_screen->fresh()});
     std::vector<bool> layered(room.panels.size(), false);
     for (int i : order) {
       const Panel& p = room.panels[i];
@@ -1192,6 +1316,9 @@ struct App {
     }
     add_extras(mirror);
     add_extras(eyes);
+    bool phone_pointed = hands[0].phone_hit || hands[1].phone_hit;
+    add_phone(mirror, phone_pointed, false);
+    add_phone(eyes, phone_pointed, phone_layer);
     beams.insert(beams.end(), agent_beams.begin(), agent_beams.end());
     if (live) xr->end(f, eyes, beams, layers, dots);
 
@@ -1279,6 +1406,9 @@ struct App {
         touch();
       }
       v_was_down = v;
+      bool p = key('P');
+      if (p && !p_was_down) phone_next();
+      p_was_down = p;
       float speed = key(VK_SHIFT) ? 4.5f : 1.8f;
       if (ahead != 0 || side != 0) walk_by(ahead * speed * dt, side * speed * dt);
       if (turn != 0) {
@@ -1290,10 +1420,16 @@ struct App {
     update_windows();
     agents_frame();
     live_frame();
+    phone_update(dt);
+    phone.place_flat(view_cam(), renderer.height() ? float(renderer.width()) / float(renderer.height()) : 16.0f / 9.0f);
     POINT local;
     hover.reset();
-    if (visible && drag == Drag::None && cursor_in_room(local)) hover = pick_at(local);
-    if (!on_live_picture(hover) && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+    bool on_phone = false;
+    if (visible && drag == Drag::None && cursor_in_room(local)) {
+      on_phone = phone_pick(renderer.ray_through(view_cam(), float(local.x), float(local.y))).has_value();
+      if (!on_phone) hover = pick_at(local);
+    }
+    if (!on_live_picture(hover) && !on_phone && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       pass->close();  // the pointer has left the picture: the room takes the mouse back
 
     std::vector<PanelDraw> draws;
@@ -1306,6 +1442,7 @@ struct App {
       d.grabbed = drag == Drag::Move && drag_panel == i;
       draws.push_back(d);
     }
+    add_phone(draws, on_phone, false);
     if (visible) {
       add_extras(draws);
       renderer.draw(view_cam(), draws, agent_beams);
@@ -1510,6 +1647,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (app && wp == kHotkeyQuit) app->running = false;
       if (app && wp == kHotkeyLive) app->set_live_mode(next_mode(app->live_mode));
       if (app && wp == kHotkeyLook && app->visible) app->set_mouselook(!app->mouselook);
+      if (app && wp == kHotkeyPhone && app->visible) app->phone_next();
       return 0;
     case WM_SETCURSOR:
       if (app && app->mouselook && LOWORD(lp) == HTCLIENT) {
@@ -1698,6 +1836,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (!RegisterHotKey(app.hwnd, kHotkeyLive, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L'))
     logf("Ctrl+Alt+L is taken by another program");
   if (!app.badge.create(inst)) logf("live badge: Windows can't keep it out of captures here, so it stays hidden");
+  if (!RegisterHotKey(app.hwnd, kHotkeyPhone, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P'))
+    logf("Ctrl+Alt+P is taken by another program");
   if (!app.vr && !RegisterHotKey(app.hwnd, kHotkeyLook, MOD_NOREPEAT, VK_SUBTRACT))
     logf("Num- is taken by another program");
   ShowWindow(app.hwnd, app.vr ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);

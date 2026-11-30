@@ -58,6 +58,18 @@ whose card allows it get `room_scene`, `room_look`, `room_arrange` and the rest.
 
 `tools\e2e_m3.bat` tests the door and the MCP server end to end (it never touches the mouse or keyboard).
 
+**Your phone: Discord in your hand** (any mode): pull it out anywhere and it shows the Discord desktop app's
+window, live, and you use it like any panel (point, click, scroll, type once you've clicked into it). If Discord
+is in the tray or minimised it's brought back; if it isn't running it's started. Held landscape, since Discord's
+window is wide.
+
+| Do | How |
+|---|---|
+| Out, up to your face, away | P (after clicking empty space, so the room has the keys), or Ctrl+Alt+P anywhere |
+| Headset | Left hand's A (pointing at nothing) takes it out or puts it away; it sits in your left hand. Point the right hand at it: trigger clicks, A right-clicks, the stick scrolls |
+
+The pose is `src/core/phone.h` (tested in `fi_tests`); finding and capturing Discord is `src/app/phone_screen.h`.
+
 **S0, the spikes** (done). Three small programs that proved the hard parts on Milk's PC (Windows 11, RTX 3060,
 Bigscreen Beyond on SteamVR) before the real app is built:
 

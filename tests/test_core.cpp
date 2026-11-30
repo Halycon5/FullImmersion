@@ -6,6 +6,7 @@
 #include "core/map.h"
 #include "core/body.h"
 #include "core/live.h"
+#include "core/phone.h"
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -594,6 +595,62 @@ static void test_live() {
   CHECK(decide(in).live && !decide(in).show_badge);
 }
 
+static void test_phone() {
+  Phone ph;
+  ph.aspect = 0.5f;  // a wide window: the phone is held landscape
+  CHECK(!ph.out() && !ph.visible());
+  Camera cam;
+  cam.pos = {3, 0.2f, -1};
+  cam.yaw = 0.7f;
+  ph.place_flat(cam, 16.0f / 9.0f);
+  CHECK(!ph.pick({cam.pos, cam.look()}));  // in your pocket: nothing to touch
+  ph.next();
+  CHECK(ph.state == Phone::State::Held);
+  for (int i = 0; i < 120; ++i) ph.update(1.0f / 60);
+  CHECK(ph.shown == 1 && ph.raise == 0);
+  ph.place_flat(cam, 16.0f / 9.0f);
+  // Held: low and to the right of where you look, in view, facing you, the case round and behind the screen.
+  float px, py;
+  CHECK(cam.project(ph.screen().centre(), 1920, 1080, px, py) && px > 960 && py > 540 && px < 1920 && py < 1080);
+  CHECK(near(ph.screen().width, 0.16f) && near(ph.screen().panel_height(), 0.08f));
+  CHECK(ph.body().width > ph.screen().width && ph.body().panel_height() > ph.screen().panel_height());
+  CHECK(length(ph.body().centre() - cam.pos) > length(ph.screen().centre() - cam.pos));
+  // A ray from your eye through a point of the screen lands there.
+  Vec3 target = point_on(ph.screen(), 0.25f, 0.75f);
+  auto h = ph.pick({cam.pos, normalize(target - cam.pos)});
+  CHECK(h && near(h->u, 0.25f, 0.01f) && near(h->v, 0.75f, 0.01f) && h->panel == -1 && !h->handle);
+  // Raised: in the middle of the view, much bigger, and still inside it.
+  ph.next();
+  for (int i = 0; i < 120; ++i) ph.update(1.0f / 60);
+  ph.place_flat(cam, 16.0f / 9.0f);
+  CHECK(ph.screen().width > 0.3f);
+  CHECK(cam.project(ph.screen().centre(), 1920, 1080, px, py) && near(px, 960, 2) && near(py, 540, 2));
+  float lx, ly, rx, ry;
+  CHECK(cam.project(point_on(ph.screen(), 0, 0), 1920, 1080, lx, ly) && lx > 0 && ly > 0);
+  CHECK(cam.project(point_on(ph.screen(), 1, 1), 1920, 1080, rx, ry) && rx < 1920 && ry < 1080);
+  // Then away.
+  ph.next();
+  CHECK(!ph.out());
+  for (int i = 0; i < 120; ++i) ph.update(1.0f / 60);
+  CHECK(!ph.visible());
+
+  // In a hand: above the grip, facing your head, a portrait window held upright.
+  Phone hand;
+  hand.aspect = 2.0f;
+  hand.next();
+  for (int i = 0; i < 120; ++i) hand.update(1.0f / 60);
+  Pose grip;
+  grip.position = {0.1f, -0.3f, -0.35f};
+  Vec3 head{0, 0, 0};
+  hand.place_in_hand(grip, head);
+  CHECK(hand.screen().centre().y > grip.position.y);
+  CHECK(near(hand.screen().panel_height(), 0.16f));
+  CHECK(hand.pick({head, normalize(hand.screen().centre() - head)}).has_value());
+  // Straight above your eyes it still has somewhere to face.
+  Panel up = Phone::facing({0, 0.3f, 0}, {0, 0, 0}, 0.1f, 1);
+  CHECK(std::isfinite(up.yaw) && near(up.centre().y, 0.3f));
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -614,6 +671,7 @@ int main() {
   test_rig();
   test_map();
   test_live();
+  test_phone();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }
