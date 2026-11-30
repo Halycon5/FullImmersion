@@ -28,6 +28,7 @@
 #include "app/cards.h"
 #include "app/passthrough.h"
 #include "app/renderer.h"
+#include "app/tv.h"
 #include "app/xr.h"
 #include "core/map.h"
 #include "core/body.h"
@@ -56,7 +57,7 @@ namespace {
 
 constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
-               kMenuSceneNone = 5, kMenuSceneFlat = 6;
+               kMenuSceneNone = 5, kMenuSceneFlat = 6, kMenuTv = 7;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 
@@ -157,6 +158,8 @@ struct App {
   int step_turn = 0;
   std::optional<std::array<float, 4>> spawn_at;  // --spawn x y z yaw: overrides map\\spawn.txt (for trying places)
   Rig rig;                    // the headset's play space in the room
+  std::unique_ptr<Tv> tv;     // whatever video plays on the PC, on a wall (src/app/tv.h)
+  float desk_spot[4] = {};    // where the desk stands in the map: x y z yaw (degrees)
   bool snap_ready = true;     // the right stick has come back to the middle since the last turn
 
   std::optional<Hit> hover;  // what the cursor is on now
@@ -454,6 +457,7 @@ struct App {
         scene_floor = 1e9f;
         logf("scene none");
       }
+      if (tv) tv->place(collider, desk_spot);
       return;
     }
     if (renderer.has_scene() && std::fabs(floor - scene_floor) < 0.01f) return;
@@ -469,6 +473,7 @@ struct App {
     logf("scene %s: %zu triangles, %zu batches, %zu lights, %d textures missing (from \"%s\")",
          map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
          narrow(asset_dir).c_str());
+    if (tv) tv->place(collider, desk_spot);
     settle();
   }
   bool load_map(float floor, std::string& err) {
@@ -499,6 +504,7 @@ struct App {
     if (sp) sp >> sx >> sy >> sz >> syaw;
     if (spawn_at) sx = (*spawn_at)[0], sy = (*spawn_at)[1], sz = (*spawn_at)[2], syaw = (*spawn_at)[3];
     logf("map: desk at %.1f %.1f %.1f facing %.0f", sx, sy, sz, syaw);
+    desk_spot[0] = sx, desk_spot[1] = sy, desk_spot[2] = sz, desk_spot[3] = syaw;
     place_map(scene, {sx, sy, sz}, syaw * kPi / 180, floor);
     // Its signs and screens light it, each in its own colour.
     light_from_signs(scene, [&](const std::string& tex) {
@@ -616,6 +622,8 @@ struct App {
 
   // --- menus ---
   void room_menu() {
+    POINT at{};  // where you right-clicked, before the menu takes the cursor away
+    bool at_room = cursor_in_room(at);
     auto wins = open_windows();
     HMENU pinm = CreatePopupMenu();
     int n = 0;
@@ -638,6 +646,7 @@ struct App {
     AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
     AppendMenuW(around, MF_STRING | (room.scene == "none" ? MF_CHECKED : 0), kMenuSceneNone, L"Nothing (the grid)");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)around, L"Surroundings");
+    if (tv && !collider.empty()) AppendMenuW(m, MF_STRING, kMenuTv, L"Hang the TV here");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuHide, L"Hide the room\tCtrl+Alt+F");
     AppendMenuW(m, MF_STRING, kMenuQuit, L"Quit FullImmersion\tCtrl+Alt+Q");
@@ -646,6 +655,11 @@ struct App {
     if (cmd >= kMenuPinBase && cmd - kMenuPinBase < wins.size()) pin(wins[cmd - kMenuPinBase]);
     else if (cmd == kMenuHide) toggle();
     else if (cmd == kMenuDesk) back_to_desk();
+    else if (cmd == kMenuTv) {
+      if (at_room && !tv->hang(collider, renderer.ray_through(view_cam(), float(at.x), float(at.y))))
+        MessageBoxW(hwnd, L"The TV doesn't fit there. Point at a flat stretch of wall, about 2.5 m wide.",
+                    L"FullImmersion", MB_ICONINFORMATION);
+    }
     else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone || cmd == kMenuSceneFlat) {
       room.scene = cmd == kMenuSceneCity ? "city8" : cmd == kMenuSceneFlat ? "apartment" : "none";
       room.camera.pos = {};  // a new place: start at the desk
@@ -727,6 +741,7 @@ struct App {
 
   // Requests from agents, then their cards, notes and lines for this frame.
   void agents_frame() {
+    if (tv) tv->update(hwnd);
     double now = now_ms();
     door.serve([&](const AgentRequest& req) {
       if (req.method == "GET" && req.path == "/look") return look(req);
@@ -804,6 +819,7 @@ struct App {
       d.bare = true;
       draws.push_back(d);
     }
+    if (tv) tv->add_draws(draws);
   }
 
   // GET /look?yaw=&pitch=&fov=&w=&h= : a PNG of the room from where you stand (degrees; defaults: where you
@@ -1552,6 +1568,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     return 1;
   }
   app.pass = std::make_unique<Passthrough>(app.hwnd);
+  app.tv = std::make_unique<Tv>(app.device.get(), data_dir() + L"\\tv.txt", [](const std::string& s) { logf("%s", s.c_str()); });
   app.load();
   app.asset_dir = find_assets();
   if (app.asset_dir.empty()) logf("no assets\\city8 folder found by the exe: the scene's textures are grey");

@@ -1,0 +1,276 @@
+#include "core/tv.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+
+namespace fi {
+
+namespace {
+
+std::string lower(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  return s;
+}
+std::string stem(const std::string& exe) {
+  std::string e = lower(exe);
+  if (e.size() > 4 && e.compare(e.size() - 4, 4, ".exe") == 0) e.resize(e.size() - 4);
+  return e;
+}
+
+}  // namespace
+
+int pick_session(const std::vector<MediaSession>& sessions, const std::string& current) {
+  int best = -1, best_score = 0;
+  for (int i = 0; i < (int)sessions.size(); ++i) {
+    const auto& s = sessions[i];
+    // A song in Spotify isn't for the TV. Browsers call everything music (Chromium tells Windows every tab
+    // is), so for them it says nothing.
+    if (s.kind == MediaSession::Kind::Music && !is_browser(s.app)) continue;
+    int score = 0;
+    if (s.status == MediaSession::Status::Playing) score = s.kind == MediaSession::Kind::Video ? 5 : 4;
+    else if (s.status == MediaSession::Status::Paused) score = s.app == current ? 3 : 1;
+    // On a tie, what's showing stays.
+    if (score > best_score || (score == best_score && score > 0 && s.app == current)) best = i, best_score = score;
+  }
+  return best;
+}
+
+std::string exe_hint(const std::string& app) {
+  std::string a = lower(app);
+  if (a.empty()) return "";
+  if (a == "chrome" || a.rfind("chrome.", 0) == 0) return "chrome";
+  if (a == "msedge" || a.find("microsoftedge") != std::string::npos) return "msedge";
+  if (a == "308046b0af4a39cb" || a.rfind("firefox", 0) == 0 || a.find("mozilla") != std::string::npos) return "firefox";
+  if (a.find("brave") != std::string::npos) return "brave";
+  if (a.find("opera") != std::string::npos) return "opera";
+  if (a.find("vivaldi") != std::string::npos) return "vivaldi";
+  if (a.find('!') != std::string::npos) return "applicationframehost";  // a Store app (Films & TV, ...)
+  auto slash = a.find_last_of("\\/");
+  if (slash != std::string::npos) a = a.substr(slash + 1);
+  return stem(a);
+}
+
+bool is_browser(const std::string& app) {
+  std::string e = exe_hint(app);
+  for (const char* b : {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"})
+    if (e == b) return true;
+  return false;
+}
+
+uint64_t match_window(const MediaSession& s, const std::vector<OpenWindow>& windows) {
+  std::string want = exe_hint(s.app), title = lower(s.title);
+  uint64_t best = 0;
+  int best_score = 0;
+  for (auto& w : windows) {
+    std::string e = stem(w.exe), t = lower(w.title);
+    bool exe_fits = !want.empty() && (e == want || e.find(want) != std::string::npos ||
+                                      (e.size() >= 3 && want.find(e) != std::string::npos));
+    bool title_fits = title.size() >= 2 && t.find(title) != std::string::npos;
+    int score = (title_fits ? 2 : 0) + (exe_fits ? 1 : 0);
+    if (score > best_score) best = w.window, best_score = score;
+  }
+  return best;
+}
+
+void MotionMap::reset() {
+  std::fill(heat_.begin(), heat_.end(), 0.0f);
+  last_.clear();
+  samples_ = 0;
+}
+
+namespace {
+constexpr float kDecay = 0.96f;  // per sample: at about 4 a second, what moved in the last ten seconds or so
+}
+
+void MotionMap::add(const std::vector<uint8_t>& grey) {
+  if (grey.size() != heat_.size()) return;
+  if (last_.size() != grey.size()) {
+    last_ = grey;
+    return;
+  }
+  for (size_t i = 0; i < grey.size(); ++i) {
+    bool moved = std::abs(int(grey[i]) - int(last_[i])) > 6;
+    heat_[i] = heat_[i] * kDecay + (moved ? 1.0f : 0.0f);
+  }
+  last_ = grey;
+  ++samples_;
+}
+
+UvRect MotionMap::rect(float aspect) const {
+  UvRect whole;
+  if (samples_ < 8) return whole;
+  float full = (1 - std::pow(kDecay, float(samples_))) / (1 - kDecay);  // a cell that changed every time
+  float hot_at = std::max(1.5f, full * 0.2f);
+  std::vector<uint8_t> hot(heat_.size());
+  for (size_t i = 0; i < heat_.size(); ++i) hot[i] = heat_[i] >= hot_at;
+  // The biggest patch of hot cells: the video. A spinner or a blinking caret is a small one.
+  std::vector<int> comp(heat_.size(), -1);
+  int best_n = 0, bx0 = 0, by0 = 0, bx1 = -1, by1 = -1;
+  std::vector<int> stack;
+  for (int start = 0; start < (int)hot.size(); ++start) {
+    if (!hot[start] || comp[start] >= 0) continue;
+    int n = 0, x0 = w_, y0 = h_, x1 = -1, y1 = -1;
+    stack.assign(1, start);
+    comp[start] = start;
+    while (!stack.empty()) {
+      int k = stack.back();
+      stack.pop_back();
+      int x = k % w_, y = k / w_;
+      ++n;
+      x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+      // Neighbours up to two cells off: a still patch inside the video (a dark scene's corner) doesn't split it.
+      for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx) {
+          int nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w_ || ny >= h_) continue;
+          int j = ny * w_ + nx;
+          if (hot[j] && comp[j] < 0) comp[j] = start, stack.push_back(j);
+        }
+    }
+    if (n > best_n) best_n = n, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1;
+  }
+  if (best_n == 0) return whole;
+  UvRect r{float(bx0) / w_, float(by0) / h_, float(bx1 + 1) / w_, float(by1 + 1) / h_};
+  float area = (r.u1 - r.u0) * (r.v1 - r.v0);
+  if (area < 0.06f || area > 0.85f) return whole;  // too small to trust, or the window is all video anyway
+  // Round to the nearest usual shape when it's close: what moved may stop short of a still edge of the video.
+  float rw = (r.u1 - r.u0) * aspect, rh = r.v1 - r.v0;
+  for (float shape : {16.0f / 9, 4.0f / 3, 21.0f / 9}) {
+    float ratio = (rw / rh) / shape;
+    if (ratio > 0.87f && ratio < 1.15f) {
+      if (ratio < 1) {  // too narrow: widen round the middle
+        float want = rh * shape / aspect, mid = (r.u0 + r.u1) / 2;
+        r.u0 = mid - want / 2, r.u1 = mid + want / 2;
+        if (r.u0 < 0) r.u1 -= r.u0, r.u0 = 0;
+        if (r.u1 > 1) r.u0 -= r.u1 - 1, r.u1 = 1;
+        r.u0 = std::max(0.0f, r.u0);
+      } else {  // too short: heighten round the middle
+        float want = rw / shape, mid = (r.v0 + r.v1) / 2;
+        r.v0 = mid - want / 2, r.v1 = mid + want / 2;
+        if (r.v0 < 0) r.v1 -= r.v0, r.v0 = 0;
+        if (r.v1 > 1) r.v0 -= r.v1 - 1, r.v1 = 1;
+        r.v0 = std::max(0.0f, r.v0);
+      }
+      break;
+    }
+  }
+  return r;
+}
+
+std::vector<uint8_t> grey_cells(const std::vector<uint32_t>& px, int pw, int ph, int w, int h) {
+  std::vector<uint8_t> out(size_t(w) * h, 0);
+  if (pw <= 0 || ph <= 0 || px.size() < size_t(pw) * ph) return out;
+  for (int cy = 0; cy < h; ++cy)
+    for (int cx = 0; cx < w; ++cx) {
+      int sum = 0, n = 0;
+      for (int sy = 0; sy < 3; ++sy)  // nine pixels spread over the cell
+        for (int sx = 0; sx < 3; ++sx) {
+          int x = std::min(pw - 1, int((cx + (sx + 0.5f) / 3) * pw / w));
+          int y = std::min(ph - 1, int((cy + (sy + 0.5f) / 3) * ph / h));
+          uint32_t p = px[size_t(y) * pw + x];
+          int b = p & 255, g = (p >> 8) & 255, r = (p >> 16) & 255;
+          sum += (2 * r + 5 * g + b) / 8, ++n;
+        }
+      out[size_t(cy) * w + cx] = uint8_t(sum / n);
+    }
+  return out;
+}
+
+namespace {
+
+Vec3 flat_right(Vec3 out) { return normalize(Vec3{-out.z, 0, out.x}); }  // to your right as you face the screen
+
+// A wall square to `out` right behind every corner and the middle of a width x 9/16 screen at `p`, and nothing
+// between the screen and `eye`.
+bool fits(const Collider& c, Vec3 p, Vec3 out, float width, Vec3 eye) {
+  Vec3 r = flat_right(out) * (width * 0.5f * 0.95f);
+  Vec3 u{0, width * 9.0f / 16.0f * 0.5f * 0.95f, 0};
+  for (Vec3 off : {Vec3{}, r + u, r - u, r * -1.0f + u, r * -1.0f - u}) {
+    Vec3 q = p + off;
+    float along = 0;
+    Vec3 n;
+    if (!c.wall_on(q + out * 0.4f, q - out * 0.4f, along, n)) return false;
+    if (std::fabs(along - 0.5f) > 0.2f || dot(n, out) < 0.9f) return false;  // not flat there
+    Vec3 front = q + out * 0.15f;  // can you see it?
+    if (c.wall_on(eye, front, along, n) && along < 0.97f) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+std::optional<TvSpot> find_wall_for_tv(const Collider& c, Vec3 eye, float width, float distance) {
+  std::optional<TvSpot> best;
+  float best_score = 1e9f;
+  for (int deg = -180; deg < 180; deg += 10) {
+    if (std::abs(deg) < 50) continue;  // the panels are ahead of the desk
+    float yaw = float(deg) * kPi / 180;
+    Vec3 dir{std::sin(yaw), 0, -std::cos(yaw)};
+    Vec3 a = eye + Vec3{0, 0.15f, 0}, b = a + dir * (distance * 2.5f);
+    float along = 0;
+    Vec3 n;
+    if (!c.wall_on(a, b, along, n)) continue;
+    float d = along * distance * 2.5f;
+    if (d < 2.0f || dot(n, dir * -1.0f) < 0.85f) continue;
+    Vec3 out = normalize(Vec3{n.x, 0, n.z});
+    Vec3 p = a + dir * d;
+    if (!fits(c, p, out, width, eye)) continue;
+    float score = std::fabs(d - distance) + 0.01f * std::fabs(std::fabs(float(deg)) - 90.0f);
+    if (score < best_score) best_score = score, best = TvSpot{p + out * 0.04f, out, width};
+  }
+  return best;
+}
+
+std::optional<TvSpot> wall_on_ray(const Collider& c, const Ray& r, float width, float reach) {
+  float along = 0;
+  Vec3 n;
+  if (!c.wall_on(r.origin, r.origin + r.dir * reach, along, n)) return std::nullopt;
+  Vec3 out = normalize(Vec3{n.x, 0, n.z});
+  if (dot(out, r.dir * -1.0f) < 0.2f) return std::nullopt;
+  Vec3 p = r.origin + r.dir * (along * reach);
+  if (!fits(c, p, out, width, r.origin)) return std::nullopt;
+  return TvSpot{p + out * 0.04f, out, width};
+}
+
+void tv_panels(const TvSpot& s, float aspect, Panel& frame, Panel& screen) {
+  screen = Panel{};
+  screen.exe = "tv";
+  screen.distance = 1.0f;
+  screen.height = 0;
+  screen.width = s.width;
+  screen.aspect = aspect;
+  screen.set_pose(s.centre, s.out);
+  constexpr float kBezel = 0.06f;
+  frame = screen;
+  frame.exe = "tv frame";
+  frame.width = s.width + 2 * kBezel;
+  frame.aspect = (s.width * aspect + 2 * kBezel) / frame.width;
+  frame.set_pose(s.centre - s.out * 0.02f, s.out);
+}
+
+std::string tv_spot_text(const float desk[4], const TvSpot& s) {
+  char buf[256];
+  std::snprintf(buf, sizeof buf, "desk %.3f %.3f %.3f %.3f\ntv %.4f %.4f %.4f %.4f %.4f %.3f\n", desk[0], desk[1],
+                desk[2], desk[3], s.centre.x, s.centre.y, s.centre.z, s.out.x, s.out.z, s.width);
+  return buf;
+}
+
+std::optional<TvSpot> tv_spot_from_text(const std::string& text, const float desk[4]) {
+  std::istringstream in(text);
+  std::string word;
+  float d[4];
+  TvSpot s;
+  if (!(in >> word) || word != "desk" || !(in >> d[0] >> d[1] >> d[2] >> d[3])) return std::nullopt;
+  for (int i = 0; i < 4; ++i)
+    if (std::fabs(d[i] - desk[i]) > 0.01f) return std::nullopt;  // hung for another desk
+  if (!(in >> word) || word != "tv" || !(in >> s.centre.x >> s.centre.y >> s.centre.z >> s.out.x >> s.out.z >> s.width))
+    return std::nullopt;
+  s.out.y = 0;
+  if (length(s.out) < 0.5f || s.width < 0.2f || s.width > 20) return std::nullopt;
+  s.out = normalize(s.out);
+  return s;
+}
+
+}  // namespace fi

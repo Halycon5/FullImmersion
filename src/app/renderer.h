@@ -20,6 +20,7 @@ struct PanelDraw {
   bool grabbed = false;
   bool picture_elsewhere = false;  // the headset composites the picture itself (a quad layer): draw the handle only
   bool bare = false;               // no handle: a card, not a window
+  float uv[4] = {0, 0, 1, 1};      // the part of the picture shown (u0, v0, u1, v1): the TV crops to the video
 };
 
 struct Beam {  // a pointer: from a hand to what it points at
