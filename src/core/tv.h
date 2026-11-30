@@ -68,8 +68,11 @@ struct TvSpot {
   Vec3 out{0, 0, 1};
   float width = 2.4f;
 };
+// The walls a TV can hang on: the scene's opaque ones (no glass, signs or screens of its own).
+Collider solid_walls(const Scene& s);
 // The best wall round `eye` for a TV `width` wide (16:9): flat and clear for the whole screen, facing you,
-// near `distance` metres away; ahead (yaw 0) and straight behind are avoided (the panels are ahead).
+// near `distance` metres away; ahead (yaw 0) is avoided (the panels are ahead). Flat means flat: a window's
+// frame or a pipe in front of the wall rules it out. `c` is best solid_walls().
 std::optional<TvSpot> find_wall_for_tv(const Collider& c, Vec3 eye, float width = 2.4f, float distance = 5.0f);
 // The wall a ray (the pointer) meets, within `reach`, if a TV `width` wide fits flat on it there.
 std::optional<TvSpot> wall_on_ray(const Collider& c, const Ray& r, float width = 2.4f, float reach = 30.0f);

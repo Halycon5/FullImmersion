@@ -11,11 +11,13 @@ Tv::Tv(ID3D11Device* device, std::wstring save_path, Log log) : save_path_(std::
   device->GetImmediateContext(ctx_.put());
 }
 
-void Tv::place(const Collider& c, const float desk[4]) {
+void Tv::place(const Scene& scene, const float desk[4]) {
   std::copy(desk, desk + 4, desk_);
   spot_.reset();
+  walls_ = solid_walls(scene);
+  const Collider& c = walls_;
   if (c.empty()) {
-    log_("TV: no map, so no wall to hang it on");
+    log_("TV: no walls here to hang it on");
     return;
   }
   std::ifstream f(save_path_, std::ios::binary);
@@ -38,8 +40,8 @@ void Tv::place(const Collider& c, const float desk[4]) {
   }
 }
 
-bool Tv::hang(const Collider& c, const Ray& r) {
-  auto s = wall_on_ray(c, r, spot_ ? spot_->width : 2.4f);
+bool Tv::hang(const Ray& r) {
+  auto s = wall_on_ray(walls_, r, spot_ ? spot_->width : 2.4f);
   if (!s) return false;
   spot_ = s;
   save();

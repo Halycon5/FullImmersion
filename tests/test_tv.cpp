@@ -110,7 +110,7 @@ static void test_motion() {
 }
 
 // A 12 m square room, walls 3.6 m high, your eyes 1.6 m over the floor at its middle.
-static Scene room(bool pillar) {
+static Scene room(bool pillar, bool clutter = false) {
   Scene s;
   s.box("floor", {-7, -1.8f, -7}, {7, -1.6f, 7});
   s.box("wall", {-6.2f, -1.6f, -6.2f}, {6.2f, 2, -6});  // ahead
@@ -118,6 +118,10 @@ static Scene room(bool pillar) {
   s.box("wall", {-6.2f, -1.6f, -6}, {-6, 2, 6});        // left
   s.box("wall", {6, -1.6f, -6}, {6.2f, 2, 6});          // right
   if (pillar) s.box("wall", {4.5f, -1.6f, -0.3f}, {5, 2, 0.3f});  // in front of the right wall
+  if (clutter) {
+    s.box("pipe", {5.85f, -1.6f, -0.05f}, {6, 2, 0.05f});  // a pipe up the middle of the right wall
+    s.box("glasswindow", {-5.9f, -1.6f, -6}, {-5.88f, 2, 6});  // a pane of glass before the left: not a wall
+  }
   return s;
 }
 
@@ -147,6 +151,17 @@ static void test_wall() {
   CHECK(behind && near(behind->centre.z, 5.96f, 0.01f) && near(behind->out.z, -1));
   CHECK(!wall_on_ray(c, {{0, 0, 0}, normalize({0, -1, 0.1f})}));
   CHECK(!wall_on_ray(c, {{0, 0, 0}, {0, 1, 0}}));
+  // A pipe on the right wall rules it out; glass on the left is looked through.
+  Scene s3 = room(false, true);
+  for (auto& b : s3.batches)
+    if (b.texture == "glasswindow") b.shade = Shade::Glow;
+  Collider c3 = solid_walls(s3);
+  auto spot3 = find_wall_for_tv(c3, {0, 0, 0});
+  CHECK(spot3 && spot3->centre.x < -5.9f);
+  Collider c4;
+  c4.build(s3);  // all of it, glass too: the pane would carry the TV
+  auto spot4 = find_wall_for_tv(c4, {0, 0, 0});
+  CHECK(spot4 && spot4->centre.x > -5.9f && spot4->centre.x < 0);
   // Too near a corner for a 2.4 m screen.
   CHECK(!wall_on_ray(c, {{0, 0, 0}, normalize({5.5f, 0, -6})}));
 }

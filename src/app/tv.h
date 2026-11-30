@@ -19,10 +19,11 @@ class Tv {
   Tv(ID3D11Device* device, std::wstring save_path, Log log);
 
   // A new scene: hangs the TV where it was hung for this desk (`desk`: the desk's spot in the map, x y z yaw),
-  // else on the best wall near the desk. An empty collider (no map) takes the TV down.
-  void place(const Collider& c, const float desk[4]);
+  // else on the best wall near the desk. No walls (the grid) takes the TV down.
+  void place(const Scene& scene, const float desk[4]);
   // "Hang the TV here": on the wall the ray meets. False (and the TV stays put) if no wall fits it there.
-  bool hang(const Collider& c, const Ray& r);
+  bool hang(const Ray& r);
+  bool can_hang() const { return !walls_.empty(); }
   bool hung() const { return spot_.has_value(); }
 
   void update(HWND own);  // every frame: what plays, its window, its new pictures
@@ -39,6 +40,7 @@ class Tv {
   std::wstring save_path_;
   Log log_;
   MediaWatch media_;
+  Collider walls_;  // the scene's solid walls
   std::optional<TvSpot> spot_;
   float desk_[4] = {};
   Panel frame_, screen_;

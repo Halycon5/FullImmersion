@@ -182,24 +182,44 @@ namespace {
 
 Vec3 flat_right(Vec3 out) { return normalize(Vec3{-out.z, 0, out.x}); }  // to your right as you face the screen
 
-// A wall square to `out` right behind every corner and the middle of a width x 9/16 screen at `p`, and nothing
-// between the screen and `eye`.
+// A wall square to `out` right behind the whole of a width x 9/16 screen at `p` (a grid of points, each within a
+// few centimetres of the same plane: nothing sticks out, nothing's missing), and nothing between it and `eye`.
 bool fits(const Collider& c, Vec3 p, Vec3 out, float width, Vec3 eye) {
-  Vec3 r = flat_right(out) * (width * 0.5f * 0.95f);
-  Vec3 u{0, width * 9.0f / 16.0f * 0.5f * 0.95f, 0};
-  for (Vec3 off : {Vec3{}, r + u, r - u, r * -1.0f + u, r * -1.0f - u}) {
-    Vec3 q = p + off;
-    float along = 0;
-    Vec3 n;
-    if (!c.wall_on(q + out * 0.4f, q - out * 0.4f, along, n)) return false;
-    if (std::fabs(along - 0.5f) > 0.2f || dot(n, out) < 0.9f) return false;  // not flat there
-    Vec3 front = q + out * 0.15f;  // can you see it?
-    if (c.wall_on(eye, front, along, n) && along < 0.97f) return false;
-  }
+  Vec3 r = flat_right(out);
+  float hw = width * 0.5f * 0.97f, hh = width * 9.0f / 16.0f * 0.5f * 0.97f;
+  float depth0 = 0;
+  for (int iy = 0; iy < 3; ++iy)
+    for (int ix = 0; ix < 5; ++ix) {
+      Vec3 q = p + r * (hw * (float(ix) / 2 - 1)) + Vec3{0, hh * (float(iy) - 1), 0};
+      float along = 0;
+      Vec3 n;
+      if (!c.wall_on(q + out * 0.5f, q - out * 0.5f, along, n)) return false;
+      if (dot(n, out) < 0.95f) return false;
+      if (ix == 0 && iy == 0) depth0 = along;
+      else if (std::fabs(along - depth0) > 0.04f) return false;  // 4 cm either way over the metre
+      if (ix % 2 == 0 && iy != 1) {  // the corners and the middles of the long edges: can you see them?
+        Vec3 front = q + out * (0.5f - along + 0.1f);
+        if (c.wall_on(eye, front, along, n) && along < 0.98f) return false;
+      }
+    }
   return true;
 }
 
 }  // namespace
+
+Collider solid_walls(const Scene& s) {
+  Scene solid;
+  solid.vertices = s.vertices;
+  solid.indices = s.indices;
+  for (auto& b : s.batches) {
+    if (b.shade != Shade::Lit) continue;  // glass, signs, screens
+    if (step_kind(b.material.empty() ? b.texture : b.material) == StepKind::Glass) continue;
+    solid.batches.push_back(b);
+  }
+  Collider c;
+  c.build(solid);
+  return c;
+}
 
 std::optional<TvSpot> find_wall_for_tv(const Collider& c, Vec3 eye, float width, float distance) {
   std::optional<TvSpot> best;

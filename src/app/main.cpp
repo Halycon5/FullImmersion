@@ -457,7 +457,7 @@ struct App {
         scene_floor = 1e9f;
         logf("scene none");
       }
-      if (tv) tv->place(collider, desk_spot);
+      if (tv) tv->place(scene, desk_spot);
       return;
     }
     if (renderer.has_scene() && std::fabs(floor - scene_floor) < 0.01f) return;
@@ -473,7 +473,7 @@ struct App {
     logf("scene %s: %zu triangles, %zu batches, %zu lights, %d textures missing (from \"%s\")",
          map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
          narrow(asset_dir).c_str());
-    if (tv) tv->place(collider, desk_spot);
+    if (tv) tv->place(scene, desk_spot);
     settle();
   }
   bool load_map(float floor, std::string& err) {
@@ -646,7 +646,7 @@ struct App {
     AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
     AppendMenuW(around, MF_STRING | (room.scene == "none" ? MF_CHECKED : 0), kMenuSceneNone, L"Nothing (the grid)");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)around, L"Surroundings");
-    if (tv && !collider.empty()) AppendMenuW(m, MF_STRING, kMenuTv, L"Hang the TV here");
+    if (tv && tv->can_hang()) AppendMenuW(m, MF_STRING, kMenuTv, L"Hang the TV here");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuHide, L"Hide the room\tCtrl+Alt+F");
     AppendMenuW(m, MF_STRING, kMenuQuit, L"Quit FullImmersion\tCtrl+Alt+Q");
@@ -656,7 +656,7 @@ struct App {
     else if (cmd == kMenuHide) toggle();
     else if (cmd == kMenuDesk) back_to_desk();
     else if (cmd == kMenuTv) {
-      if (at_room && !tv->hang(collider, renderer.ray_through(view_cam(), float(at.x), float(at.y))))
+      if (at_room && !tv->hang(renderer.ray_through(view_cam(), float(at.x), float(at.y))))
         MessageBoxW(hwnd, L"The TV doesn't fit there. Point at a flat stretch of wall, about 2.5 m wide.",
                     L"FullImmersion", MB_ICONINFORMATION);
     }
