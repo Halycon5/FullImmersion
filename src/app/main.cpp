@@ -30,7 +30,7 @@
 #include "app/renderer.h"
 #include "app/xr.h"
 #include "core/map.h"
-#include "core/body.h"
+#include "core/sophont.h"
 #include <mmsystem.h>
 #include "common/capture.h"
 #include "common/input.h"
@@ -145,8 +145,14 @@ struct App {
   Collider collider;          // the map's floors and walls (empty in the apartment: it has walk bounds)
   bool headless = false;      // --headless: no window shown, nothing saved; for agents' pictures (/look)
   double quit_at = 0;
-  // Your body, and how you see it: from its eyes, or (V) from behind.
-  Body body;
+  // Your body, and how you see it: from its eyes, or (V, or the wheel) from behind. A sophont of RZ Engine's,
+  // wearing your look from RZ's settings (read again when you change it there).
+  Sophont body;
+  SophontLook look;
+  std::wstring look_file;         // RZ's rz-settings.txt it came from, or FullImmersion's own look.txt
+  FILETIME look_written{};
+  double look_checked = 0;
+  Vec3 body_vel;
   bool third_person = false, v_was_down = false;
   bool mouselook = false;
   float follow = 2.4f;  // how far behind you the camera is, in third person (the wheel, on nothing)  // Num-: the cursor is locked away and the mouse turns your head
@@ -1138,8 +1144,7 @@ struct App {
   void frame() {
     if (vr) return vr_frame();
     if (headless) {  // only agents' requests and their pictures
-      Vec3 ahead{std::sin(room.camera.yaw), 0, -std::cos(room.camera.yaw)};
-      move_body(room.camera.pos + Vec3{0, floor_here(), 0} - ahead * 0.1f, room.camera.yaw, 0, !third_person);
+      move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, 1 / 60.f, !third_person, room.camera.pos);
       agents_frame();
       if (now_ms() > quit_at) running = false;
       Sleep(15);
@@ -1148,10 +1153,8 @@ struct App {
     double t_now = now_ms();
     float dt = last_frame_ms > 0 ? float(std::min(100.0, t_now - last_frame_ms) / 1000.0) : 0.0f;
     last_frame_ms = t_now;
-    {
-      Vec3 ahead{std::sin(room.camera.yaw), 0, -std::cos(room.camera.yaw)};
-      move_body(room.camera.pos + Vec3{0, floor_here(), 0} - ahead * 0.1f, room.camera.yaw, dt, !third_person);
-    }
+    move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, dt, !third_person, room.camera.pos);
+    watch_look();
     if (walk_to) {  // gliding to a spot on the floor
       Vec3 d = *walk_to - room.camera.pos;
       d.y = 0;
@@ -1219,29 +1222,88 @@ struct App {
   }
 
   // --- your body ---
-  void load_body() {
+  // RZ Engine's folder: FI_RZ_ROOT, or the first line of %APPDATA%\FullImmersion\rz_root.txt, or where Milk keeps it.
+  std::wstring rz_root() const {
+    std::vector<std::wstring> tries;
+    if (const wchar_t* e = _wgetenv(L"FI_RZ_ROOT")) tries.push_back(e);
+    {
+      std::wifstream f(data_dir() + L"\\rz_root.txt");
+      std::wstring line;
+      if (f && std::getline(f, line) && !line.empty()) tries.push_back(line);
+    }
+    tries.push_back(L"E:\\RZ Engine Optimized");
+    tries.push_back(L"E:\\RZ-Engine-Optimized");
     std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
-    std::ifstream f(root + L"\\body\\body.fibody", std::ios::binary);
-    if (!f) {
-      logf("no body (assets\\body\\body.fibody): make one with tools\\vrm_to_fibody.py");
+    if (!root.empty()) tries.push_back(root + L"\\rz");  // (a copy of its avatars\ and textures\ beside the assets)
+    for (auto& t : tries) {
+      std::wstring d = t;
+      while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
+      if (GetFileAttributesW((d + L"\\avatars").c_str()) != INVALID_FILE_ATTRIBUTES) return d;
+    }
+    return L"";
+  }
+  // Your look as RZ last saved it (the newest of its builds' settings), or FullImmersion's own.
+  std::wstring find_look_file(const std::wstring& rz) const {
+    std::wstring best;
+    FILETIME newest{};
+    for (const wchar_t* sub : {L"\\out\\build\\release", L"\\out\\build\\debug", L"\\build\\Release", L"\\build\\Debug", L""}) {
+      std::wstring p = rz + sub + L"\\rz-settings.txt";
+      WIN32_FILE_ATTRIBUTE_DATA a;
+      if (rz.empty() || !GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a)) continue;
+      if (best.empty() || CompareFileTime(&a.ftLastWriteTime, &newest) > 0) best = p, newest = a.ftLastWriteTime;
+    }
+    return best.empty() ? data_dir() + L"\\look.txt" : best;
+  }
+  FILETIME written(const std::wstring& p) const {
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a);
+    return a.ftLastWriteTime;
+  }
+
+  void load_body() {
+    std::wstring rz = rz_root();
+    if (rz.empty()) {
+      logf("body: RZ Engine's folder not found (set FI_RZ_ROOT, or put its path in %%APPDATA%%\\FullImmersion\\rz_root.txt)");
       return;
     }
-    std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    BodyModel m;
+    look_file = find_look_file(rz);
+    look = SophontLook{};
+    bool have = read_rz_look(narrow(look_file), &look);
+    look.avatar_dir = narrow(rz) + "\\avatars\\" + look.model + "\\";
+    double t0 = now_ms();
     std::string err;
-    if (!m.read(bytes, err)) {
-      logf("body: %s", err.c_str());
+    Sophont s;
+    if (!s.load(look, err, uint32_t(GetTickCount64()))) {
+      logf("body: %s (%s)", err.c_str(), look.avatar_dir.c_str());
       return;
     }
-    std::vector<std::array<float, 4>> colours;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    for (auto& b : m.batches) {
-      colours.push_back({b.rgba[0], b.rgba[1], b.rgba[2], b.rgba[3]});
-      ranges.push_back({b.first, b.count});
+    if (!have) write_rz_look(narrow(look_file), look);  // a new look, rolled: kept, so it's you every time
+    look_written = written(look_file);
+    body = std::move(s);
+    std::vector<Renderer::BodyRange> ranges;
+    for (auto& b : body.batches()) {
+      Renderer::BodyRange r;
+      r.first = b.first, r.count = b.count;
+      for (int k = 0; k < 3; ++k) r.rgb[k] = b.rgba[k];
+      if (b.glow) r.shade = Shade::Glow, r.strength = 2.0f;
+      else if (b.rgba[3] < 0.99f) r.shade = Shade::Add, r.strength = b.rgba[3];  // glass: a sheen
+      ranges.push_back(r);
     }
-    renderer.set_body(0, &m.indices, colours, ranges, m.vertices.size());
-    logf("body: %zu joints, %zu vertices, %zu triangles", m.joints.size(), m.vertices.size(), m.indices.size() / 3);
-    body.set_model(std::move(m));
+    renderer.set_body(0, &body.indices(), ranges, body.vertex_count());
+    logf("body: %s, %zu choices from %s; %zu vertices, %zu triangles; read in %.0f ms", look.model.c_str(),
+         look.choices.size(), narrow(look_file).c_str(), body.vertex_count(), body.indices().size() / 3, now_ms() - t0);
+  }
+  // Your look changed in RZ (its file saved again): worn again. Every two seconds.
+  void watch_look() {
+    if (look_file.empty() || now_ms() - look_checked < 2000) return;
+    look_checked = now_ms();
+    FILETIME w = written(look_file);
+    if (CompareFileTime(&w, &look_written) == 0) return;
+    logf("body: your look changed; wearing it");
+    load_body();
+  }
+  void load_steps() {
+    std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
     const char* kinds[7] = {"concrete", "metal", "wood", "glass", "soft", "soft", "stone"};
     int loaded = 0;
     for (int k = 0; k < 7; ++k)
@@ -1255,22 +1317,33 @@ struct App {
       }
     logf("footsteps: %d sounds", loaded);
   }
-  // Pose it where you stand, facing as you do; a footstep for each foot that lands.
-  void move_body(Vec3 feet, float yaw, float dt, bool first_person) {
+  // Pose it where you stand, facing as you do; a footstep for each foot that lands. `eye`: where you see from, in
+  // first person (the body's own eyes put there, its head away).
+  void move_body(Vec3 feet, float yaw, float dt, bool first_person, std::optional<Vec3> eye = std::nullopt) {
     if (!body.loaded()) return;
-    float moved = have_feet ? length(Vec3{feet.x - last_feet.x, 0, feet.z - last_feet.z}) : 0;
-    if (moved > 2) moved = 0;  // a jump (back to the desk): not a walk
+    Vec3 moved = have_feet ? feet - last_feet : Vec3{};
+    if (length(moved) > 2) moved = {};  // a jump (back to the desk): not a walk
     last_feet = feet, have_feet = true;
-    if (dt > 0) body_speed += (moved / dt - body_speed) * std::min(1.0f, dt * 10);
-    BodyPose p;
+    if (dt > 0) body_vel = body_vel + (moved * (1 / dt) - body_vel) * std::min(1.0f, dt * 12);
+    body_speed = length(Vec3{body_vel.x, 0, body_vel.z});
+    SophontMotion p;
     p.feet = feet;
     p.yaw = yaw;
-    p.speed = body_speed;
-    p.dt = dt;
+    p.vel = body_vel;
+    p.look_pitch = room.camera.pitch;
+    p.run = std::clamp((body_speed - 2.2f) / 1.5f, 0.0f, 1.0f);
     p.first_person = first_person;
-    int steps = body.update(p);
+    p.dt = dt > 0 ? dt : 1 / 60.f;
+    if (!collider.empty())
+      p.ground = [this](float x, float z, float y) {
+        float g = y;
+        return collider.ground(x, z, y + 0.5f, 1.5f, g) ? g : y;
+      };
+    body.update(p);
+    if (first_person && eye) body.see_from(*eye, room.camera.pitch);
     renderer.update_body(0, body.vertices());
     renderer.show_body(0, true);
+    int steps = body.footsteps();
     if (steps > 0 && !headless) {
       StepKind k = collider.empty() ? StepKind::Concrete : collider.floor_kind(feet.x, feet.z, feet.y + 0.5f, 1.5f);
       auto& set = steps_of[int(k)].empty() ? steps_of[0] : steps_of[int(k)];
@@ -1557,6 +1630,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (app.asset_dir.empty()) logf("no assets\\city8 folder found by the exe: the scene's textures are grey");
   app.apply_scene(app.floor_here());
   app.load_body();
+  app.load_steps();
   if (app.collider.empty()) app.keep_in_room(app.room.camera.pos);
   if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
   else reattach(app.room.panels, app.open_windows());

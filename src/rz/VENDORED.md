@@ -1,0 +1,12 @@
+# RZ Engine, vendored
+
+Milk's RZ Engine's sophont, as FullImmersion's player body (and the task NPCs'): copied unchanged from
+`Halycon5/RZ-Engine-Optimized` at 6f01cb84956c29c1db55bc6a0b9a57f6773d484d (2026-11-29), its `src/` paths kept.
+
+- `core/`: math, text, rng, csg, json, jobs.
+- `asset/`: the model loaders (glTF/VRM by cgltf, FBX by ufbx), the avatar's choices, cuts, pieces and body parts.
+- `game/`: the body's procedural animation (`body_pose`, `gait`, `feet`) and its springy bones.
+
+Only GPU-free code; FullImmersion draws with its own D3D11 renderer. `src/core/sophont.h` is the one door into it.
+To update: copy the same files again from a newer RZ commit and change the hash above. Don't edit them here: a fix
+belongs in RZ, then comes over.

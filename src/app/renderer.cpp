@@ -696,12 +696,16 @@ std::array<float, 3> Renderer::average_colour(const std::wstring& asset_dir, con
   return it == averages_.end() ? std::array<float, 3>{0.5f, 0.5f, 0.5f} : it->second;
 }
 
-void Renderer::set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
-                        const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices) {
+void Renderer::set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<BodyRange>& ranges,
+                        size_t vertices) {
   BodyDraw& d = bodies_[slot];
   d = BodyDraw{};
-  d.colours = colours;
   d.ranges = ranges;
+  // solid first, then what shines, then the glass over it all
+  std::stable_sort(d.ranges.begin(), d.ranges.end(), [](const BodyRange& a, const BodyRange& b) {
+    auto rank = [](Shade s) { return s == Shade::Lit ? 0 : s == Shade::Glow ? 1 : 2; };
+    return rank(a.shade) < rank(b.shade);
+  });
   if (!indices || indices->empty() || !vertices) return;
   D3D11_BUFFER_DESC bd{};
   bd.Usage = D3D11_USAGE_IMMUTABLE;
@@ -747,16 +751,28 @@ void Renderer::draw_body(int slot) {
   bool miss = false;
   ID3D11ShaderResourceView* white = texture(L"", "white", miss);
   ctx_->PSSetShaderResources(1, 1, &white);
-  for (size_t i = 0; i < d.ranges.size(); ++i) {
+  for (const BodyRange& r : d.ranges) {
     float* t = &cb[20 + 64];
-    const auto& c = d.colours[i];
-    t[0] = c[0], t[1] = c[1], t[2] = c[2], t[3] = 1, t[4] = 0, t[5] = t[6] = t[7] = 0;
+    t[0] = r.rgb[0], t[1] = r.rgb[1], t[2] = r.rgb[2], t[3] = r.strength;
+    t[4] = r.shade == Shade::Lit ? 0.f : r.shade == Shade::Glow ? 1.f : 2.f, t[5] = t[6] = t[7] = 0;
     D3D11_MAPPED_SUBRESOURCE m;
     ctx_->Map(cb_scene_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
     memcpy(m.pData, cb, sizeof cb);
     ctx_->Unmap(cb_scene_.get(), 0);
-    ctx_->DrawIndexed(d.ranges[i].second, d.ranges[i].first, 0);
+    if (r.shade == Shade::Lit) {
+      ctx_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
+    } else if (r.shade == Shade::Glow) {
+      ctx_->OMSetBlendState(blend_.get(), nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
+    } else {
+      ctx_->OMSetBlendState(add_.get(), nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(ds_test_.get(), 0);
+    }
+    ctx_->DrawIndexed(r.count, r.first, 0);
   }
+  ctx_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+  ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
   ID3D11ShaderResourceView* none = nullptr;
   ctx_->PSSetShaderResources(1, 1, &none);
   ctx_->IASetInputLayout(nullptr);

@@ -65,8 +65,13 @@ class Renderer {
   // Bodies (0: yours, 1: Claude's): triangles and colours once (null takes one away), then their skinned vertices
   // each frame.
   static constexpr int kBodies = 2;
-  void set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
-                const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices);
+  struct BodyRange {  // a run of a body's triangles in one colour (linear)
+    uint32_t first = 0, count = 0;
+    float rgb[3] = {1, 1, 1};
+    Shade shade = Shade::Lit;  // Glow: eyes; Add: glass, a sheen over what's behind it
+    float strength = 1;
+  };
+  void set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<BodyRange>& ranges, size_t vertices);
   void update_body(int slot, const std::vector<SceneVertex>& vertices);
   void show_body(int slot, bool on) { bodies_[slot].shown = on; }
   void show_crosshair(bool on) { crosshair_ = on; }
@@ -107,8 +112,7 @@ class Renderer {
   int scene_light_count_ = 0;
   struct BodyDraw {
     winrt::com_ptr<ID3D11Buffer> vb, ib;
-    std::vector<std::array<float, 4>> colours;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    std::vector<BodyRange> ranges;
     bool shown = false, ready = false;
   } bodies_[kBodies];
   bool crosshair_ = false;
