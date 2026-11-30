@@ -236,6 +236,45 @@ bool snap_to_panels(std::vector<Panel>& panels, int i, float reach) {
   return found;
 }
 
+void tidy(std::vector<Panel>& panels, Vec3 eye, float yaw, float distance) {
+  if (panels.empty()) return;
+  const float gap = 0.05f, widest = 2.3f;  // a row spans at most about 130 degrees
+  std::vector<int> order(panels.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = int(i);
+  auto round_from = [&](const Panel& p) {  // where it is now, left to right as seen from `eye`
+    Vec3 d = p.centre() - eye;
+    float a = std::atan2(d.x, -d.z) - yaw;
+    return std::atan2(std::sin(a), std::cos(a));
+  };
+  std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return round_from(panels[a]) < round_from(panels[b]); });
+  std::vector<std::vector<int>> rows(1);
+  float span = 0;
+  for (int i : order) {
+    float s = (panels[i].width + gap) / distance;
+    if (span + s > widest && !rows.back().empty()) rows.emplace_back(), span = 0;
+    rows.back().push_back(i);
+    span += s;
+  }
+  float y = 0;
+  for (size_t r = 0; r < rows.size(); ++r) {
+    float total = 0, tall = 0;
+    for (int i : rows[r]) total += (panels[i].width + gap) / distance, tall = std::max(tall, panels[i].panel_height());
+    if (r > 0) y += tall / 2;
+    float at = yaw - total / 2;
+    for (int i : rows[r]) {
+      Panel& p = panels[i];
+      float s = (p.width + gap) / distance;
+      p.anchor = eye;
+      p.distance = distance;
+      p.yaw = at + s / 2;
+      p.height = y;
+      p.pitch = 0;
+      at += s;
+    }
+    y += tall / 2 + Panel::kHandleGap + Panel::kHandleHeight + gap;
+  }
+}
+
 int reattach(std::vector<Panel>& panels, const std::vector<OpenWindow>& open) {
   std::vector<bool> taken(open.size(), false);
   for (auto& p : panels)

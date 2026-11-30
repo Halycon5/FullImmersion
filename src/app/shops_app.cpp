@@ -526,6 +526,19 @@ void ShopFront::add_draws(std::vector<PanelDraw>& draws) {
   }
 }
 
+void ShopFront::move_live(int shop, Vec3 centre, Vec3 out) {
+  if (shop < 0 || shop >= (int)shops_.size()) return;
+  // In the map's metres where there's a map, so it stays exactly where it's put; round the desk without one.
+  shops_[shop].where = place_at(centre, out, map_, spawn_, spawn_yaw_, floor_y_);
+  lay_out();
+}
+
+void ShopFront::let_go(int shop) {
+  if (shop < 0 || shop >= (int)shops_.size()) return;
+  if (write_file(path(), shops_to_json(shops_))) file_time_ = write_time(path());
+  if (log) log("shops: " + shops_[shop].name + " carried to a new spot");
+}
+
 void ShopFront::put_here(int shop, const ShopPlace& where) {
   if (shop < 0 || shop >= (int)shops_.size()) return;
   shops_[shop].where = where;

@@ -182,6 +182,33 @@ static void test_snap() {
   CHECK(length(ps[1].centre() - Vec3{2, 1, 3}) < 1e-4f && dot(ps[1].forward(), {1, 0, 0}) > 0.999f);
 }
 
+static void test_tidy() {
+  // Nine screens scattered round: tidied into rows ahead, facing you, none overlapping, the order kept.
+  std::vector<Panel> ps(9);
+  for (int i = 0; i < 9; ++i) {
+    ps[i].width = 0.8f;
+    ps[i].set_pose({float(i) - 4, float(i % 3) - 1, -2.0f - float(i % 2)}, {0.3f, 0.5f, 1});
+  }
+  Vec3 eye{0.5f, 0.1f, 0.2f};
+  tidy(ps, eye, 0.3f);
+  for (auto& p : ps) {
+    CHECK(near(p.pitch, 0) && length(p.anchor - eye) < 1e-5f);
+    Vec3 d = p.centre() - eye;
+    CHECK(dot(p.out(), normalize(Vec3{-d.x, 0, -d.z})) > 0.99f);  // facing you
+    float a = std::atan2(d.x, -d.z) - 0.3f;
+    CHECK(std::fabs(a) < 1.3f);  // ahead
+  }
+  for (auto& p : ps)  // the leftmost stays on the left of its row
+    if (near(p.height, ps[0].height)) CHECK(ps[0].yaw <= p.yaw + 1e-5f);
+  for (size_t i = 0; i < ps.size(); ++i)
+    for (size_t j = i + 1; j < ps.size(); ++j) {
+      bool same_row = near(ps[i].height, ps[j].height);
+      if (same_row) CHECK(std::fabs(ps[i].yaw - ps[j].yaw) * 1.7f >= 0.8f + 0.04f);
+      else CHECK(std::fabs(ps[i].height - ps[j].height) >= 0.45f);
+    }
+  CHECK(near(ps[0].height, 0) && ps[8].height > 0.4f);  // more than fits in a row: a second row above
+}
+
 static void test_open_anywhere() {
   // Away from the desk, turned round: a new panel is in front of you, facing you.
   Room room;
@@ -816,6 +843,7 @@ int main() {
   test_place_new_steps_aside();
   test_open_anywhere();
   test_snap();
+  test_tidy();
   test_body();
   test_json_round_trip();
   test_json_rejects();

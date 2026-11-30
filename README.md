@@ -70,6 +70,13 @@ window is wide.
 
 The pose is `src/core/phone.h` (tested in `fi_tests`); finding and capturing Discord is `src/app/phone_screen.h`.
 
+**Moving things** (any mode): everything standing in the city has a handle under it, as a panel does: the TV,
+the bank and task boards (and any other board), and each shop's board. Grab the handle (click and drag, or the
+trigger or grip in the headset) and carry it; the wheel (or the stick) pushes it away or brings it near; pressed
+against a wall, a table or a ceiling it lies flat on it. Let go and it stays there, next time too (the TV in
+`tv.txt`, boards in the boards folder's `places.json`, shops in `shops.json`). Right-click empty space, **Tidy my
+screens round me**, puts every window panel in neat rows ahead of you.
+
 **Shops** (any mode): signs standing round the city, each a menu board of programs, folders, links and scripts.
 Point at a line and click (or pull the trigger): it opens, and the window it opens comes up as a panel in front
 of you. The list is yours, in `%APPDATA%\FullImmersion\shops.json`, written with a starter set the first time

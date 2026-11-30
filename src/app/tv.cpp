@@ -51,6 +51,17 @@ bool Tv::hang(const Ray& r) {
   return true;
 }
 
+void Tv::move_live(Vec3 centre, Vec3 out) {
+  if (!spot_) return;
+  spot_->centre = centre;
+  spot_->out = out;
+  spot_->stand = 0;
+  float aspect = screen_.aspect > 0 ? screen_.aspect : 9.0f / 16;
+  TvSpot s = *spot_;
+  if (aspect > 9.0f / 16) s.width = spot_->width * (9.0f / 16) / aspect;
+  tv_panels(s, aspect, frame_, screen_, stand_);
+}
+
 void Tv::save() const {
   if (!spot_ || save_path_.empty()) return;
   std::ofstream f(save_path_, std::ios::binary | std::ios::trunc);

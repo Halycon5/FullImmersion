@@ -76,7 +76,7 @@ namespace {
 
 constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive = 4, kHotkeyPhone = 5;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
-               kMenuSceneNone = 5, kMenuSceneFlat = 6, kMenuTv = 7;
+               kMenuSceneNone = 5, kMenuSceneFlat = 6, kMenuTv = 7, kMenuTidy = 8;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
@@ -171,6 +171,17 @@ struct App {
 
   Drag drag = Drag::None;
   int drag_panel = -1;
+  // The things standing in the city that you can carry too (the TV, the boards, the shops' boards): each by a
+  // handle under it, as a panel is. Gathered each frame from their owners, who move them and keep where.
+  struct Movable {
+    enum class Kind { Tv, Board, Shop } kind = Kind::Tv;
+    std::string id;  // a board's
+    int index = -1;  // a shop's
+    Panel panel;
+  };
+  std::vector<Movable> movables;
+  int drag_movable = -1, hover_movable = -1;
+  Movable carried;  // the one being carried (a copy: movables is gathered again each frame)
   POINT drag_from{};
   float drag_yaw = 0, drag_pitch = 0;
   float drag_dyaw = 0, drag_dh = 0;  // a carried panel: where it sits from the pointer
@@ -243,6 +254,8 @@ struct App {
   struct HandState {
     bool select = false, squeeze = false, alt = false;  // last frame's buttons, to see presses
     int grabbed = -1;                                   // the panel this hand carries
+    int grab_movable = -1;                              // ... or a thing in the city (see Movable)
+    Movable carried;
     float grab_dyaw = 0, grab_dh = 0;
     Vec3 grab_anchor;
     float grab_dist = 1;
@@ -493,22 +506,49 @@ struct App {
           room.camera.pitch = std::clamp(drag_pitch - float(local.y - drag_from.y) * 0.0035f, -1.45f, 1.45f);
         } else if (drag == Drag::Move && drag_panel >= 0 && drag_panel < (int)room.panels.size()) {
           carry(drag_panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+        } else if (drag == Drag::Move && drag_movable >= 0) {
+          carry_pose(carried.panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+          move_movable(carried);
         } else if (drag == Drag::Walk) {  // like a stick: up walks ahead
           walk_by(float(drag_from.y - local.y) * 0.006f, float(local.x - drag_from.x) * 0.006f);
           drag_from = local;
         }
         touch();
-      } else if (msg == WM_MOUSEWHEEL && drag == Drag::Move && drag_panel >= 0 &&
-                 drag_panel < (int)room.panels.size()) {  // carrying: the wheel pushes it away or brings it near
-        carry_dist = std::clamp(carry_dist * std::pow(1.12f, float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA), 0.4f, 12.0f);
-        carry(drag_panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+      } else if (msg == WM_MOUSEWHEEL && drag == Drag::Move &&
+                 ((drag_panel >= 0 && drag_panel < (int)room.panels.size()) || drag_movable >= 0)) {
+        // carrying: the wheel pushes it away or brings it near
+        carry_dist = std::clamp(carry_dist * std::pow(1.12f, float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA), 0.4f, 20.0f);
+        Ray r = renderer.ray_through(view_cam(), float(local.x), float(local.y));
+        if (drag_movable >= 0) {
+          carry_pose(carried.panel, r);
+          move_movable(carried);
+        } else {
+          carry(drag_panel, r);
+        }
         touch();
       } else if ((msg == WM_LBUTTONUP && drag != Drag::Walk) || (msg == WM_MBUTTONUP && drag == Drag::Walk)) {
         drag = Drag::None;
         drag_panel = -1;
+        if (drag_movable >= 0) let_go_movable(carried);
+        drag_movable = -1;
         ReleaseCapture();
       }
       return;
+    }
+
+    // A thing's handle (the TV, a board, a shop): press to carry it, as a panel by its handle.
+    if (msg == WM_LBUTTONDOWN) {
+      Ray r = renderer.ray_through(view_cam(), float(local.x), float(local.y));
+      if (auto m = movable_handle(r)) {
+        auto panel_hit = pick_at(local);
+        if (!panel_hit || m->second < panel_hit->t) {
+          pass->close();
+          SetCapture(hwnd);
+          drag_from = local;
+          start_carry_movable(m->first, r);
+          return;
+        }
+      }
     }
 
     if (auto ph = phone_pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) {
@@ -792,7 +832,10 @@ struct App {
     drag_panel = i;
   }
   void carry(int i, const Ray& ray) {
-    Panel& p = room.panels[i];
+    carry_pose(room.panels[i], ray);
+    snap_to_panels(room.panels, i);
+  }
+  void carry_pose(Panel& p, const Ray& ray) {
     p.anchor = carry_anchor;
     p.distance = carry_dist;
     float yaw, h;
@@ -800,12 +843,66 @@ struct App {
     p.yaw = yaw + drag_dyaw;
     p.height = h + drag_dh;
     p.pitch = 0;  // held, it stands up again; laid on something, it lies as that does
-    lay(i, ray.origin);
+    lay_on(p, ray.origin);
   }
+
+  // --- the things in the city you can carry ---
+  void gather_movables() {
+    movables.clear();
+    if (tv)
+      if (const Panel* p = tv->grab_panel()) movables.push_back({Movable::Kind::Tv, "", -1, *p});
+    for (size_t k = 0; k < boards.shown().size() && k < boards.shown_ids().size(); ++k)
+      movables.push_back({Movable::Kind::Board, boards.shown_ids()[k], -1, boards.shown()[k]});
+    if (shops)
+      for (int k = 0; k < (int)shops->shops().size(); ++k)
+        if (const Panel* p = shops->board_panel(k)) movables.push_back({Movable::Kind::Shop, "", k, *p});
+  }
+  // The handle a ray is on, and how far along: (index into movables, t).
+  std::optional<std::pair<int, float>> movable_handle(const Ray& r) const {
+    Room things;
+    for (auto& m : movables) things.panels.push_back(m.panel);
+    auto h = things.pick(r);
+    if (h && h->handle) return std::make_pair(h->panel, h->t);
+    return std::nullopt;
+  }
+  void start_carry_movable(int k, const Ray& ray) {
+    carried = movables[k];
+    Panel& p = carried.panel;
+    p.anchor_at(room.camera.pos);
+    float yaw, h;
+    Room::place_on_ray(ray, p.anchor, p.distance, yaw, h);
+    drag_dyaw = p.yaw - yaw;
+    drag_dh = p.height - h;
+    carry_anchor = p.anchor;
+    carry_dist = p.distance;
+    drag = Drag::Move;
+    drag_panel = -1;
+    drag_movable = k;
+  }
+  void move_movable(const Movable& m) {
+    Vec3 c = m.panel.centre(), o = m.panel.out();
+    switch (m.kind) {
+      case Movable::Kind::Tv: if (tv) tv->move_live(c, o); break;
+      case Movable::Kind::Board: boards.move_live(m.id, c, o); break;
+      case Movable::Kind::Shop: if (shops) shops->move_live(m.index, c, o); break;
+    }
+  }
+  void let_go_movable(const Movable& m) {
+    switch (m.kind) {
+      case Movable::Kind::Tv: if (tv) tv->let_go(); break;
+      case Movable::Kind::Board: boards.let_go(m.id); break;
+      case Movable::Kind::Shop: if (shops) shops->let_go(m.index); break;
+    }
+    logf("moved %s", m.kind == Movable::Kind::Tv ? "the TV" : m.kind == Movable::Kind::Board ? m.id.c_str() : "a shop");
+  }
+
   // A carried panel pushed against a wall, a table or a ceiling lies flat on it; brought up to another panel's
   // edge, it snaps to it.
   void lay(int i, Vec3 eye) {
-    Panel& p = room.panels[i];
+    lay_on(room.panels[i], eye);
+    snap_to_panels(room.panels, i);
+  }
+  void lay_on(Panel& p, Vec3 eye) {
     if (!collider.empty()) {
       Vec3 d = p.centre() - eye;
       float len = length(d);
@@ -816,7 +913,6 @@ struct App {
         if (collider.wall_on(eye, past, along, n, true)) p.set_pose(eye + (past - eye) * along + n * 0.012f, n, d);
       }
     }
-    snap_to_panels(room.panels, i);
   }
 
   // --- menus ---
@@ -840,6 +936,7 @@ struct App {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)pinm, L"Pin a window");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuDesk, L"Back to my desk");
+    if (!room.panels.empty()) AppendMenuW(m, MF_STRING, kMenuTidy, L"Tidy my screens round me");
     HMENU around = CreatePopupMenu();
     AppendMenuW(around, MF_STRING | (room.scene == "city8" ? MF_CHECKED : 0), kMenuSceneCity, L"City 8 (RP_City8)");
     AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
@@ -872,6 +969,13 @@ struct App {
     else if (cmd == kMenuLiveOn) set_live_mode(LiveMode::On);
     else if (cmd == kMenuLiveOff) set_live_mode(LiveMode::Off);
     else if (cmd == kMenuDesk) back_to_desk();
+    else if (cmd == kMenuTidy) {
+      // Round where you stand (your head, in the headset), ahead the way you face.
+      Vec3 eye = vr ? head.position : room.camera.pos;
+      tidy(room.panels, eye, room.camera.yaw);
+      touch();
+      logf("tidied %zu screens", room.panels.size());
+    }
     else if (shops && cmd >= kMenuShopHere && cmd - kMenuShopHere < shops->shops().size()) {
       // A couple of metres ahead of you, facing you.
       Vec3 feet = room.camera.pos;
@@ -1153,6 +1257,17 @@ struct App {
     }
     if (shops) shops->add_draws(draws);
     if (tv) tv->add_draws(draws);
+    // The handles of the things you can carry (just the handle: their pictures are drawn above).
+    gather_movables();
+    for (int k = 0; k < (int)movables.size(); ++k) {
+      PanelDraw d;
+      d.panel = &movables[k].panel;
+      d.picture_elsewhere = true;
+      d.handle_hovered = k == hover_movable || k == drag_movable ||
+                         std::any_of(std::begin(hands), std::end(hands), [&](auto& h) { return h.grab_movable == k; });
+      d.grabbed = k == drag_movable;
+      draws.push_back(d);
+    }
   }
   std::optional<ShopHit> shop_at(POINT local) {
     if (!shops) return std::nullopt;
@@ -1246,6 +1361,10 @@ struct App {
       h.grabbed = -1;
       touch();
     }
+    if ((sq_up || (sel_up && !in.squeeze)) && h.grab_movable >= 0) {
+      let_go_movable(h.carried);
+      h.grab_movable = -1;
+    }
     h.shop.reset();
     if (!in.tracked) {
       h.hit.reset();
@@ -1271,7 +1390,39 @@ struct App {
       return;
     }
 
+    // Carrying a thing of the city's.
+    if (h.grab_movable >= 0) {
+      Panel& p = h.carried.panel;
+      h.grab_dist = std::clamp(h.grab_dist * std::pow(2.0f, in.stick_y * dt), 0.4f, 20.0f);
+      p.anchor = h.grab_anchor;
+      p.distance = h.grab_dist;
+      float yaw, height;
+      Room::place_on_ray(ray, p.anchor, p.distance, yaw, height);
+      p.yaw = yaw + h.grab_dyaw;
+      p.height = height + h.grab_dh;
+      p.pitch = 0;
+      lay_on(p, ray.origin);
+      move_movable(h.carried);
+      h.hit.reset();
+      return;
+    }
+
     h.hit = room.pick(ray);
+    if (auto m = movable_handle(ray); m && (!h.hit || m->second < h.hit->t) && (sq_down || sel_down)) {
+      h.carried = movables[m->first];
+      Panel& p = h.carried.panel;
+      p.anchor_at(head.position);
+      float yaw, height;
+      Room::place_on_ray(ray, p.anchor, p.distance, yaw, height);
+      h.grab_movable = m->first;
+      h.grab_dyaw = p.yaw - yaw;
+      h.grab_dh = p.height - height;
+      h.grab_anchor = p.anchor;
+      h.grab_dist = p.distance;
+      xr->pulse(i, 0.02f, 0.5f);
+      h.hit.reset();
+      return;
+    }
     h.phone_hit.reset();
     if (i == 0 && alt_down && !on_live_picture(h.hit)) {  // the left hand's A, not on a window: the phone
       phone_next();
@@ -1610,8 +1761,12 @@ struct App {
         }
       }
       npcs.hover(hover || on_phone ? nullptr : &r);
+      hover_movable = -1;
+      if (!on_phone)
+        if (auto m = movable_handle(r); m && (!hover || m->second < hover->t)) hover_movable = m->first, hover.reset();
     } else {
       npcs.hover(nullptr);
+      hover_movable = -1;
     }
     if (!on_live_picture(hover) && !on_phone && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       pass->close();  // the pointer has left the picture: the room takes the mouse back

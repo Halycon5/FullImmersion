@@ -340,6 +340,23 @@ BoardPose board_pose(const ShopPlace& w, bool map, Vec3 spawn, float spawn_yaw, 
   return b;
 }
 
+ShopPlace place_at(Vec3 centre, Vec3 out, bool map, Vec3 spawn, float spawn_yaw, float floor_y) {
+  ShopPlace w;
+  float facing = std::atan2(out.x, -out.z);
+  if (map) {
+    Vec3 m = room_to_map(centre - Vec3{0, kBoardRaise, 0}, spawn, spawn_yaw, floor_y);
+    w.kind = ShopPlace::Kind::Map;
+    w.x = m.x, w.y = m.y, w.z = m.z;
+    float f = std::fmod((facing + spawn_yaw) / kDeg, 360.0f);
+    w.facing = f < 0 ? f + 360 : f;
+  } else {
+    w.kind = ShopPlace::Kind::Desk;
+    w.yaw = std::atan2(centre.x, -centre.z) / kDeg;
+    w.distance = std::max(1.0f, std::sqrt(centre.x * centre.x + centre.z * centre.z));
+  }
+  return w;
+}
+
 ShopPlace place_here(Vec3 feet, float yaw, bool map, Vec3 spawn, float spawn_yaw, float floor_y) {
   ShopPlace w;
   Vec3 at = feet + ahead_of(yaw) * 2.5f;

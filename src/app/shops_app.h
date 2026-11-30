@@ -54,6 +54,12 @@ class ShopFront {
 
   const std::vector<Shop>& shops() const { return shops_; }
   void put_here(int shop, const ShopPlace& where);  // moves a shop and saves the list
+  // Carried by hand: each board's panel (as drawn), moved live to a pose, then saved where it was let go.
+  const Panel* board_panel(int shop) const {
+    return shop >= 0 && shop < (int)boards_.size() ? &boards_[shop].panel : nullptr;
+  }
+  void move_live(int shop, Vec3 centre, Vec3 out);
+  void let_go(int shop);
   std::wstring path() const { return dir_ + L"\\shops.json"; }
   std::string json() const { return shops_to_json(shops_, true); }  // for agents: GET /shops
   bool map() const { return map_; }
