@@ -157,13 +157,34 @@ void ShopFront::place(bool map, Vec3 spawn, float spawn_yaw, float floor_y) {
 
 void ShopFront::lay_out() {
   boards_.clear();
+  posts_.clear();
+  post_colours_.clear();
   for (auto& s : shops_) {
     BoardPose pose = board_pose(s.where, map_, spawn_, spawn_yaw_, floor_y_);
+    bool round_desk = s.where.kind == ShopPlace::Kind::Desk || !map_;
+    // Round the desk, the city's walls decide how far out it can go: it stands in the open, short of the first
+    // wall (or shop window) between your desk and it, edges and all.
+    if (round_desk && wall) {
+      Vec3 from{0, pose.centre.y, 0};
+      Vec3 side = cross(Vec3{0, 1, 0}, pose.out) * (kBoardWidth / 2 + 0.15f);
+      float nearest = 1;
+      for (Vec3 to : {pose.centre, pose.centre + side, pose.centre - side}) {
+        float along;
+        if (wall(from, to + (to - from) * (0.4f / std::max(0.4f, length(to - from))), along)) nearest = std::min(nearest, along);
+      }
+      if (nearest < 1) {
+        Vec3 d = pose.centre - from;
+        float dist = length(Vec3{d.x, 0, d.z});
+        float keep = std::max(1.6f, std::min(dist, (dist + 0.4f) * nearest - 0.7f));
+        pose.centre = from + d * (keep / std::max(0.01f, dist));
+      }
+    }
     // Round the desk, the city's floor may not be the desk's: stand on whatever floor is there.
-    if ((s.where.kind == ShopPlace::Kind::Desk || !map_) && ground) {
+    float floor = s.where.kind == ShopPlace::Kind::Map && map_ ? pose.centre.y - kBoardRaise : floor_y_;
+    if (round_desk && ground) {
       float y;
-      if (ground(pose.centre.x, pose.centre.z, floor_y_ + 3.0f, y) && std::fabs(y - floor_y_) < 6)
-        pose.centre.y = y + kBoardRaise;
+      if (ground(pose.centre.x, pose.centre.z, floor_y_ + 3.0f, y) && std::fabs(y - floor_y_) < 6) floor = y;
+      pose.centre.y = floor + kBoardRaise;
     }
     Board b;
     b.panel.exe = "shop";
@@ -173,8 +194,51 @@ void ShopFront::lay_out() {
     b.panel.height = 0;
     b.panel.distance = 1.4f;
     b.panel.set_pose(pose.centre, pose.out);
+    // Two legs down to the floor, just behind it.
+    float bottom = pose.centre.y - b.panel.panel_height() / 2;
+    if (bottom - floor > 0.05f) {
+      for (float x : {-1.0f, 1.0f}) {
+        Panel leg;
+        leg.exe = "shop post";
+        leg.width = 0.06f;
+        leg.aspect = (bottom - floor + 0.02f) / leg.width;
+        leg.distance = 1.4f;
+        Vec3 at = pose.centre + b.panel.right() * (x * (kBoardWidth / 2 - 0.18f)) - pose.out * 0.015f;
+        at.y = (bottom + floor) / 2;
+        leg.set_pose(at, pose.out);
+        posts_.push_back(leg);
+        post_colours_.push_back(s.accent);
+      }
+    }
     boards_.push_back(b);
   }
+}
+
+ID3D11ShaderResourceView* ShopFront::plain(uint32_t rgb) {
+  // Darkened toward the boards' background, so the legs read as metal in the shop's colour, not neon.
+  auto ch = [&](int shift, int base) { return uint32_t(base + (int((rgb >> shift) & 255) - base) * 35 / 100) & 255; };
+  uint32_t c = (ch(16, 30) << 16) | (ch(8, 26) << 8) | ch(0, 40);
+  if (auto it = plain_.find(c); it != plain_.end()) return it->second.get();
+  uint32_t px[16];
+  for (auto& p : px) p = 0xff000000u | c;
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = td.Height = 4;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_TYPELESS;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_IMMUTABLE;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA sd{px, 16, 0};
+  winrt::com_ptr<ID3D11Texture2D> tex;
+  winrt::com_ptr<ID3D11ShaderResourceView> srv;
+  if (FAILED(device_->CreateTexture2D(&td, &sd, tex.put()))) return nullptr;
+  D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
+  vd.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+  vd.Texture2D.MipLevels = 1;
+  if (FAILED(device_->CreateShaderResourceView(tex.get(), &vd, srv.put()))) return nullptr;
+  plain_[c] = srv;
+  return srv.get();
 }
 
 std::optional<ShopHit> ShopFront::pick(const Ray& ray) const {
@@ -417,6 +481,13 @@ ID3D11ShaderResourceView* ShopFront::draw_board(int shop, int hover_row, const s
 
 void ShopFront::add_draws(std::vector<PanelDraw>& draws) {
   double now = now_ms();
+  for (size_t i = 0; i < posts_.size(); ++i) {
+    PanelDraw d;
+    d.panel = &posts_[i];
+    d.picture = plain(post_colours_[i]);
+    d.bare = true;
+    draws.push_back(d);
+  }
   for (size_t i = 0; i < boards_.size() && i < shops_.size(); ++i) {
     int row = -1;
     for (auto& h : hovered_)

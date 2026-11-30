@@ -778,6 +778,10 @@ struct App {
     shops->ground = [this](float x, float z, float top, float& y) {
       return !collider.empty() && collider.ground(x, z, top, 30, y);
     };
+    shops->wall = [this](Vec3 a, Vec3 b, float& along) {
+      Vec3 facing;
+      return !collider.empty() && collider.wall_on(a, b, along, facing);
+    };
     shops->refresh(now_ms());
     shops->place(map_on, map_spawn, map_spawn_yaw, renderer.has_scene() ? scene_floor : floor_here());
     std::string err;

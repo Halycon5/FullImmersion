@@ -31,6 +31,8 @@ class ShopFront {
   std::function<void(const std::string&)> log;
   // The floor under a room point: (x, z, highest y to look from) -> y. May be empty (no map).
   std::function<bool(float, float, float, float&)> ground;
+  // The first wall on the line from a to b: how far along (0..1). False if none. May be empty (no map).
+  std::function<bool(Vec3, Vec3, float&)> wall;
 
   // Reads shops.json again if it changed (looked at every couple of seconds); the first time, writes the starter
   // set. And the scripts folders, which are listed again as often.
@@ -85,6 +87,10 @@ class ShopFront {
   std::wstring dir_;
   std::vector<Shop> shops_;
   std::vector<Board> boards_;
+  std::vector<Panel> posts_;  // the legs each board stands on
+  std::vector<uint32_t> post_colours_;
+  std::map<uint32_t, winrt::com_ptr<ID3D11ShaderResourceView>> plain_;  // a flat colour, for posts
+  ID3D11ShaderResourceView* plain(uint32_t rgb);
   std::map<std::wstring, Texture> textures_;
   std::set<std::pair<int, int>> hovered_;
   struct Said {
