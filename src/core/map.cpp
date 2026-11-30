@@ -377,6 +377,23 @@ bool Collider::blocked(Vec3 a, Vec3 b, float radius) const {
   return false;
 }
 
+bool Collider::wall_on(Vec3 a, Vec3 b, float& along, Vec3& facing) const {
+  std::vector<uint32_t> near;
+  cells(a.x, a.z, b.x, b.z, near);
+  bool any = false;
+  Vec3 d = b - a;
+  for (uint32_t k : near) {
+    const Tri& t = tris_[k];
+    if (std::fabs(t.n.y) > 0.5f) continue;
+    float u = hit(a, d, t.a, t.b, t.c);
+    if (u < 0 || u > 1 || (any && u >= along)) continue;
+    any = true;
+    along = u;
+    facing = dot(t.n, d) > 0 ? t.n * -1.0f : t.n;
+  }
+  return any;
+}
+
 Vec3 Collider::walk(Vec3 feet, float dx, float dz, float step, float drop, float radius) const {
   if (empty()) return {feet.x + dx, feet.y, feet.z + dz};
   auto try_to = [&](float mx, float mz, Vec3& out) {

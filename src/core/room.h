@@ -24,6 +24,9 @@ struct Panel {
 
   // Round another spot, staying exactly where it is: facing `a` from now on only as it moves.
   void anchor_at(Vec3 a);
+  // Its middle at `centre`, its picture facing `out` (flattened: panels stand upright). Height and distance
+  // from its anchor are kept; the anchor moves.
+  void set_pose(Vec3 centre, Vec3 out);
 
   Vec3 forward() const;  // from you towards the panel, flat
   Vec3 right() const;
@@ -84,6 +87,12 @@ struct OpenWindow {
   std::string exe, title;
 };
 // For each panel with window == 0, picks an open window not already taken. Returns how many were found.
+// Panel `i`, if an edge of it is within `reach` (metres) of an edge of a panel facing the same way, beside it
+// or above or below: moved flush against that one, in its plane, lined up with it (tops, bottoms or middles
+// side by side; left edges, right edges or middles stacked) where those are within `reach` too. True if it
+// snapped.
+bool snap_to_panels(std::vector<Panel>& panels, int i, float reach = 0.1f);
+
 int reattach(std::vector<Panel>& panels, const std::vector<OpenWindow>& open);
 
 }  // namespace fi

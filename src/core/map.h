@@ -49,6 +49,9 @@ class Collider {
   StepKind floor_kind(float x, float z, float top, float depth) const;  // what that floor is made of
   // True if a wall is between `a` and `b` (a line at one height), with `radius` to spare.
   bool blocked(Vec3 a, Vec3 b, float radius) const;
+  // The first wall (upright, give or take 30 degrees) on the line from `a` to `b`: how far along (0..1), and
+  // which way it faces (towards `a`). False if none.
+  bool wall_on(Vec3 a, Vec3 b, float& along, Vec3& facing) const;
   // Walk from `feet` by (dx, dz): sliding along walls, up steps of `step` at most, never off an edge higher
   // than `drop`. Returns where your feet end up.
   Vec3 walk(Vec3 feet, float dx, float dz, float step = 0.45f, float drop = 1.5f, float radius = 0.25f) const;

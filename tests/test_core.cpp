@@ -133,6 +133,32 @@ static void test_place_new_steps_aside() {
   CHECK(near(a.yaw, 0) && b.yaw > 0.1f);
 }
 
+static void test_snap() {
+  // Two panels side by side facing you, a little apart and a little off level: the second snaps flush and level.
+  std::vector<Panel> ps(2);
+  ps[0].width = ps[1].width = 1;
+  ps[1].anchor = ps[0].anchor;
+  ps[1].set_pose({1.05f, 0.04f, -1.4f}, {0, 0, 1});
+  ps[0].set_pose({0, 0, -1.4f}, {0, 0, 1});
+  CHECK(snap_to_panels(ps, 1));
+  Vec3 c = ps[1].centre();
+  CHECK(std::fabs(c.x - 1.006f) < 1e-3f && std::fabs(c.y) < 1e-3f && std::fabs(c.z + 1.4f) < 1e-3f);
+  // Under it, nearly lined up on the left: under it, left edges together.
+  ps[1].width = 0.6f;
+  ps[1].set_pose({-0.15f, -(0.5f * 9 / 16 + 0.3f * 9 / 16) - 0.05f, -1.4f}, {0, 0, 1});
+  CHECK(snap_to_panels(ps, 1));
+  c = ps[1].centre();
+  CHECK(std::fabs(c.x + 0.2f) < 1e-3f && std::fabs(c.y + (0.5f + 0.3f) * 9 / 16 + 0.006f) < 1e-3f);
+  // Far off, or turned away: left alone.
+  ps[1].set_pose({3, 0, -1.4f}, {0, 0, 1});
+  CHECK(!snap_to_panels(ps, 1));
+  ps[1].set_pose({1.05f, 0, -1.4f}, {1, 0, 0});
+  CHECK(!snap_to_panels(ps, 1));
+  // set_pose keeps where it's put and which way it faces.
+  ps[1].set_pose({2, 1, 3}, {-1, 0, 0});
+  CHECK(length(ps[1].centre() - Vec3{2, 1, 3}) < 1e-4f && dot(ps[1].forward(), {1, 0, 0}) > 0.999f);
+}
+
 static void test_open_anywhere() {
   // Away from the desk, turned round: a new panel is in front of you, facing you.
   Room room;
@@ -474,6 +500,10 @@ static void test_map() {
   CHECK(near(f.y, 0.3f) && near(f.z, 3.2f));
   f = c.walk({0, 0, 4.9f}, 0, 0.5f);  // off the edge of the world: stays put
   CHECK(near(f.z, 4.9f));
+  float along = -1;
+  Vec3 wn;
+  CHECK(c.wall_on({0, 1, 0}, {4, 1, 0}, along, wn) && near(along, 0.5f) && near(wn.x, -1));
+  CHECK(!c.wall_on({0, 1, 0}, {1.5f, 1, 0}, along, wn));
 
   place_map(s, {0, 0, 0}, kPi / 2, -1.2f);  // facing +x becomes facing ahead
   CHECK(near(s.floor_y, -1.2f) && !s.lights.empty() && s.fog_density > 0);
@@ -505,6 +535,7 @@ int main() {
   test_place_from_a_hand();
   test_place_new_steps_aside();
   test_open_anywhere();
+  test_snap();
   test_body();
   test_json_round_trip();
   test_json_rejects();

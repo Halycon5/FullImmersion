@@ -18,6 +18,14 @@ void Panel::anchor_at(Vec3 a) {
   height = d.y;
 }
 
+void Panel::set_pose(Vec3 c, Vec3 out) {
+  Vec3 f{-out.x, 0, -out.z};
+  if (length(f) < 1e-4f) return;
+  f = normalize(f);
+  yaw = std::atan2(f.x, -f.z);
+  anchor = c - forward() * distance - Vec3{0, height, 0};
+}
+
 Vec3 Camera::look() const {
   float cp = std::cos(pitch);
   return {std::sin(yaw) * cp, std::sin(pitch), -std::cos(yaw) * cp};
@@ -167,6 +175,53 @@ bool Room::from_json(const std::string& text) {
   }
   *this = std::move(r);
   return true;
+}
+
+bool snap_to_panels(std::vector<Panel>& panels, int i, float reach) {
+  const Panel& p = panels[i];
+  const float gap = 0.006f;  // a hair apart: edges that touch, never overlap
+  float best = reach;
+  bool found = false;
+  Vec3 to, out;
+  float pw = p.width / 2, ph = p.panel_height() / 2;
+  // The nearest of `options` to `x`, if within reach; else x.
+  auto align = [&](float x, std::initializer_list<float> options) {
+    float b = x, d = reach;
+    for (float o : options)
+      if (std::fabs(x - o) < d) d = std::fabs(x - o), b = o;
+    return b;
+  };
+  for (int k = 0; k < (int)panels.size(); ++k) {
+    if (k == i) continue;
+    const Panel& q = panels[k];
+    if (dot(p.forward(), q.forward()) < 0.96f) continue;  // not facing the same way
+    Vec3 rel = p.centre() - q.centre();
+    if (std::fabs(dot(rel, q.forward())) > 0.3f) continue;  // not in the same plane, near enough
+    float x = dot(rel, q.right()), y = rel.y;
+    float qw = q.width / 2, qh = q.panel_height() / 2;
+    float side = qw + pw + gap, stack = qh + ph + gap;
+    float nx = x, ny = y, d = best;
+    bool hit = false;
+    if (std::fabs(y) < qh + ph) {  // level with it: beside, to the left or right
+      for (float s : {side, -side})
+        if (std::fabs(x - s) < d) d = std::fabs(x - s), nx = s, hit = true;
+      if (hit) ny = align(y, {qh - ph, ph - qh, 0.0f});
+    }
+    if (std::fabs(x) < qw + pw) {  // over or under it
+      for (float s : {stack, -stack})
+        if (std::fabs(y - s) < d) {
+          d = std::fabs(y - s), ny = s, hit = true;
+          nx = align(x, {pw - qw, qw - pw, 0.0f});
+        }
+    }
+    if (!hit) continue;
+    best = d;
+    found = true;
+    to = q.centre() + q.right() * nx + Vec3{0, ny, 0};
+    out = q.forward() * -1.0f;
+  }
+  if (found) panels[i].set_pose(to, out);
+  return found;
 }
 
 int reattach(std::vector<Panel>& panels, const std::vector<OpenWindow>& open) {

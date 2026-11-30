@@ -128,6 +128,8 @@ struct App {
   POINT drag_from{};
   float drag_yaw = 0, drag_pitch = 0;
   float drag_dyaw = 0, drag_dh = 0;  // a carried panel: where it sits from the pointer
+  Vec3 carry_anchor;                  // ... and round where, how far: as carried, before it's laid on anything
+  float carry_dist = 1;
 
   // --- the surroundings and walking (M4) ---
   Scene scene;
@@ -175,6 +177,8 @@ struct App {
     bool select = false, squeeze = false, alt = false;  // last frame's buttons, to see presses
     int grabbed = -1;                                   // the panel this hand carries
     float grab_dyaw = 0, grab_dh = 0;
+    Vec3 grab_anchor;
+    float grab_dist = 1;
     HWND button_down = nullptr, right_down = nullptr;  // a real window holding this hand's button
     float scroll = 0;                                   // stick scroll not sent yet, in wheel units
     std::optional<Hit> hit;
@@ -342,11 +346,7 @@ struct App {
           room.camera.yaw = drag_yaw + float(local.x - drag_from.x) * 0.0035f;
           room.camera.pitch = std::clamp(drag_pitch - float(local.y - drag_from.y) * 0.0035f, -1.45f, 1.45f);
         } else if (drag == Drag::Move && drag_panel >= 0 && drag_panel < (int)room.panels.size()) {
-          Panel& p = room.panels[drag_panel];
-          float yaw, h;
-          Room::place_on_ray(renderer.ray_through(view_cam(), float(local.x), float(local.y)), p.anchor, p.distance, yaw, h);
-          p.yaw = yaw + drag_dyaw;
-          p.height = h + drag_dh;
+          carry(drag_panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
         } else if (drag == Drag::Walk) {  // like a stick: up walks ahead
           walk_by(float(drag_from.y - local.y) * 0.006f, float(local.x - drag_from.x) * 0.006f);
           drag_from = local;
@@ -354,12 +354,8 @@ struct App {
         touch();
       } else if (msg == WM_MOUSEWHEEL && drag == Drag::Move && drag_panel >= 0 &&
                  drag_panel < (int)room.panels.size()) {  // carrying: the wheel pushes it away or brings it near
-        Panel& p = room.panels[drag_panel];
-        p.distance = std::clamp(p.distance * std::pow(1.12f, float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA), 0.4f, 12.0f);
-        float yaw, h;
-        Room::place_on_ray(renderer.ray_through(view_cam(), float(local.x), float(local.y)), p.anchor, p.distance, yaw, h);
-        p.yaw = yaw + drag_dyaw;
-        p.height = h + drag_dh;
+        carry_dist = std::clamp(carry_dist * std::pow(1.12f, float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA), 0.4f, 12.0f);
+        carry(drag_panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
         touch();
       } else if ((msg == WM_LBUTTONUP && drag != Drag::Walk) || (msg == WM_MBUTTONUP && drag == Drag::Walk)) {
         drag = Drag::None;
@@ -587,8 +583,35 @@ struct App {
     Room::place_on_ray(ray, p.anchor, p.distance, yaw, h);
     drag_dyaw = p.yaw - yaw;
     drag_dh = p.height - h;
+    carry_anchor = p.anchor;
+    carry_dist = p.distance;
     drag = Drag::Move;
     drag_panel = i;
+  }
+  void carry(int i, const Ray& ray) {
+    Panel& p = room.panels[i];
+    p.anchor = carry_anchor;
+    p.distance = carry_dist;
+    float yaw, h;
+    Room::place_on_ray(ray, p.anchor, p.distance, yaw, h);
+    p.yaw = yaw + drag_dyaw;
+    p.height = h + drag_dh;
+    lay(i, ray.origin);
+  }
+  // A carried panel pushed against a wall lies flat on it; brought up to another panel's edge, it snaps to it.
+  void lay(int i, Vec3 eye) {
+    Panel& p = room.panels[i];
+    if (!collider.empty()) {
+      Vec3 d = p.centre() - eye;
+      float len = length(d);
+      if (len > 0.05f) {
+        Vec3 past = eye + d * ((len + 0.08f) / len);  // a little beyond it: pressed against
+        float along;
+        Vec3 n;
+        if (collider.wall_on(eye, past, along, n)) p.set_pose(eye + (past - eye) * along + n * 0.012f, n);
+      }
+    }
+    snap_to_panels(room.panels, i);
   }
 
   // --- menus ---
@@ -879,12 +902,15 @@ struct App {
     // Carrying a panel.
     if (h.grabbed >= 0 && h.grabbed < (int)room.panels.size()) {
       Panel& p = room.panels[h.grabbed];
-      p.distance = std::clamp(p.distance * std::pow(2.0f, in.stick_y * dt), 0.4f, 8.0f);
+      h.grab_dist = std::clamp(h.grab_dist * std::pow(2.0f, in.stick_y * dt), 0.4f, 8.0f);
       p.width = std::clamp(p.width * std::pow(2.0f, in.stick_x * dt), 0.15f, 8.0f);
+      p.anchor = h.grab_anchor;
+      p.distance = h.grab_dist;
       float yaw, height;
       Room::place_on_ray(ray, p.anchor, p.distance, yaw, height);
       p.yaw = yaw + h.grab_dyaw;
       p.height = height + h.grab_dh;
+      lay(h.grabbed, ray.origin);
       h.hit = room.pick(ray);
       touch();
       return;
@@ -899,6 +925,8 @@ struct App {
       h.grabbed = panel;
       h.grab_dyaw = p.yaw - yaw;
       h.grab_dh = p.height - height;
+      h.grab_anchor = p.anchor;
+      h.grab_dist = p.distance;
       xr->pulse(i, 0.02f, 0.5f);
     };
     bool title = sel_down && on_live_picture(h.hit) && on_title_bar(win_of(room.panels[h.hit->panel]), h.hit->u, h.hit->v);
