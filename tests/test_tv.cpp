@@ -195,7 +195,39 @@ static void test_text() {
   CHECK(!tv_spot_from_text("nonsense", desk));
 }
 
+static void test_remote() {
+  std::vector<S> s;
+  CHECK(pick_remote_session(s, "", "") == -1);
+  s.push_back({"Spotify.exe", "A song", "Someone", S::Status::Playing, S::Kind::Music});
+  CHECK(pick_remote_session(s, "", "") == 0);  // music too: the remote drives what the TV won't show
+  s.push_back({"Chrome", "A video", "", S::Status::Paused, S::Kind::Unknown});
+  CHECK(pick_remote_session(s, "Chrome", "") == 1);  // what's on the TV first, even paused
+  CHECK(pick_remote_session(s, "", "Chrome") == 0);  // else what plays
+  s[0].status = S::Status::Paused;
+  CHECK(pick_remote_session(s, "", "Chrome") == 1 && pick_remote_session(s, "", "Spotify.exe") == 0);
+  s.push_back({"vlc.exe", "film", "", S::Status::Playing, S::Kind::Video});
+  s[0].status = S::Status::Playing;
+  CHECK(pick_remote_session(s, "", "Spotify.exe") == 0 && pick_remote_session(s, "", "vlc.exe") == 2);
+
+  // The parts of the remote.
+  auto at = [](int x, int y) { return remote_hit((x + 0.5f) / kRemoteW, (y + 0.5f) / kRemoteH); };
+  CHECK(at(600, 30).part == RemoteHit::Part::None);  // the title
+  int x0, y0, x1, y1;
+  for (int i = 0; i < 6; ++i) {
+    remote_button_rect(i, x0, y0, x1, y1);
+    CHECK(at((x0 + x1) / 2, (y0 + y1) / 2).part == RemoteHit::Part(i + 1));
+  }
+  remote_button_rect(2, x0, y0, x1, y1);
+  CHECK(at((x0 + x1) / 2, (y0 + y1) / 2).part == RemoteHit::Part::TogglePlay);
+  remote_bar_rect(x0, y0, x1, y1);
+  RemoteHit h = at(x0 + (x1 - x0) / 4, (y0 + y1) / 2);
+  CHECK(h.part == RemoteHit::Part::Progress && near(h.fraction, 0.25f, 0.01f));
+  CHECK(at(x1 + 20, (y0 + y1) / 2).part == RemoteHit::Part::None);
+  CHECK(clock_text(75) == "1:15" && clock_text(3725) == "1:02:05" && clock_text(-3) == "0:00" && clock_text(0.4) == "0:00");
+}
+
 int main() {
+  test_remote();
   test_pick();
   test_match();
   test_motion();

@@ -570,6 +570,7 @@ struct App {
           break;
         }
         if (!hit && npcs.click(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) break;
+        if (!hit && tv && tv->click(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) break;  // its remote
         if (!hit) take_keys();
         if (twice && !hit) {  // a double-click on the floor: walk there
           if (auto p = floor_at(local)) {
@@ -1318,6 +1319,10 @@ struct App {
       xr->pulse(i, 0.01f, 0.3f);
       return;
     }
+    if (!h.hit && sel_down && tv && tv->click(ray)) {  // the TV's remote
+      xr->pulse(i, 0.01f, 0.3f);
+      return;
+    }
 
     // On a live window: this hand is its mouse.
     if (on_live_picture(h.hit) || h.button_down || h.right_down) {
@@ -1610,8 +1615,10 @@ struct App {
         }
       }
       npcs.hover(hover || on_phone ? nullptr : &r);
+      if (tv) tv->hover(hover || on_phone ? nullptr : &r);
     } else {
       npcs.hover(nullptr);
+      if (tv) tv->hover(nullptr);
     }
     if (!on_live_picture(hover) && !on_phone && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       pass->close();  // the pointer has left the picture: the room takes the mouse back
