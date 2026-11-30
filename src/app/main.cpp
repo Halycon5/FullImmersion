@@ -148,7 +148,7 @@ struct App {
   // Your body, and how you see it: from its eyes, or (V, or the wheel) from behind. A sophont of RZ Engine's,
   // wearing your look from RZ's settings (read again when you change it there).
   Sophont body;
-  SophontLook look;
+  SophontLook my_look;
   std::wstring look_file;         // RZ's rz-settings.txt it came from, or FullImmersion's own look.txt
   FILETIME look_written{};
   double look_checked = 0;
@@ -1267,17 +1267,17 @@ struct App {
       return;
     }
     look_file = find_look_file(rz);
-    look = SophontLook{};
-    bool have = read_rz_look(narrow(look_file), &look);
-    look.avatar_dir = narrow(rz) + "\\avatars\\" + look.model + "\\";
+    my_look = SophontLook{};
+    bool have = read_rz_look(narrow(look_file), &my_look);
+    my_look.avatar_dir = narrow(rz) + "\\avatars\\" + my_look.model + "\\";
     double t0 = now_ms();
     std::string err;
     Sophont s;
-    if (!s.load(look, err, uint32_t(GetTickCount64()))) {
-      logf("body: %s (%s)", err.c_str(), look.avatar_dir.c_str());
+    if (!s.load(my_look, err, uint32_t(GetTickCount64()))) {
+      logf("body: %s (%s)", err.c_str(), my_look.avatar_dir.c_str());
       return;
     }
-    if (!have) write_rz_look(narrow(look_file), look);  // a new look, rolled: kept, so it's you every time
+    if (!have) write_rz_look(narrow(look_file), my_look);  // a new look, rolled: kept, so it's you every time
     look_written = written(look_file);
     body = std::move(s);
     std::vector<Renderer::BodyRange> ranges;
@@ -1290,8 +1290,8 @@ struct App {
       ranges.push_back(r);
     }
     renderer.set_body(0, &body.indices(), ranges, body.vertex_count());
-    logf("body: %s, %zu choices from %s; %zu vertices, %zu triangles; read in %.0f ms", look.model.c_str(),
-         look.choices.size(), narrow(look_file).c_str(), body.vertex_count(), body.indices().size() / 3, now_ms() - t0);
+    logf("body: %s, %zu choices from %s; %zu vertices, %zu triangles; read in %.0f ms", my_look.model.c_str(),
+         my_look.choices.size(), narrow(look_file).c_str(), body.vertex_count(), body.indices().size() / 3, now_ms() - t0);
   }
   // Your look changed in RZ (its file saved again): worn again. Every two seconds.
   void watch_look() {
