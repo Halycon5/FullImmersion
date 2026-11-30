@@ -1536,15 +1536,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   g_app = &app;
   std::wstring dir = data_dir();
   app.layout_path = dir + L"\\layout.json";
-  bool headless_run = false;
+  bool headless_run = false, capture_check_run = false;
   {
     int n = 0;
     LPWSTR* a = CommandLineToArgvW(GetCommandLineW(), &n);
-    for (int i = 1; i < n; ++i) headless_run |= std::wstring_view(a[i]) == L"--headless";
+    for (int i = 1; i < n; ++i) {
+      headless_run |= std::wstring_view(a[i]) == L"--headless";
+      capture_check_run |= std::wstring_view(a[i]) == L"--capture-check";
+    }
     LocalFree(a);
   }
   // A headless look round beside your own copy keeps its own log, and gives your agents' door back when it ends.
-  g_log = _wfsopen((dir + (headless_run ? L"\\log_headless.txt" : L"\\log.txt")).c_str(), L"a", _SH_DENYWR);
+  // So does --capture-check: a running copy holds log.txt shut to other writers, and the check would say nothing.
+  g_log = _wfsopen((dir + (capture_check_run ? L"\\log_capture_check.txt"
+                           : headless_run    ? L"\\log_headless.txt"
+                                             : L"\\log.txt")).c_str(),
+                   L"a", _SH_DENYWR);
   std::string door_before;
   if (headless_run) {
     std::ifstream d(dir + L"\\agent_door.json", std::ios::binary);
