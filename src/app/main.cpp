@@ -1270,6 +1270,11 @@ struct App {
     my_look = SophontLook{};
     bool have = read_rz_look(narrow(look_file), &my_look);
     my_look.avatar_dir = narrow(rz) + "\\avatars\\" + my_look.model + "\\";
+    // RZ keeps your own avatars (not shipped with it) under local\avatars.
+    std::string local = narrow(rz) + "\\local\\avatars\\" + my_look.model + "\\";
+    if (GetFileAttributesA((my_look.avatar_dir + "avatar.txt").c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesA((local + "avatar.txt").c_str()) != INVALID_FILE_ATTRIBUTES)
+      my_look.avatar_dir = local;
     double t0 = now_ms();
     std::string err;
     Sophont s;
