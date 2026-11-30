@@ -65,6 +65,13 @@ constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmall
                kMenuNative = 15;
 
 std::wstring data_dir() {
+  // FI_DATA_DIR: another folder for the layout, log and door (a test copy beside Milk's own).
+  wchar_t own[MAX_PATH];
+  DWORD n = GetEnvironmentVariableW(L"FI_DATA_DIR", own, MAX_PATH);
+  if (n > 0 && n < MAX_PATH) {
+    CreateDirectoryW(own, nullptr);
+    return own;
+  }
   PWSTR p = nullptr;
   std::wstring dir;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p))) dir = std::wstring(p) + L"\\FullImmersion";
