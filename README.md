@@ -7,7 +7,58 @@ The plan: [FullImmersion: architecture and MVP plan](https://claude.ai/artifact/
 
 ## Where it stands
 
-**S0, the spikes.** Three small programs that prove the hard parts on Milk's PC (Windows 11, RTX 3060,
+**M1, the flat room** (`FullImmersion.exe`): a 3D room over your monitor with your real windows pinned round you.
+
+| Do | How |
+|---|---|
+| Pin a window | Right-click empty space, then **Pin a window** |
+| Use a window | Just point at it: click, scroll, right-click and type as usual |
+| Move a panel | Drag the bar under it |
+| Resize a panel | Scroll on the bar (Shift+scroll: nearer or farther) |
+| Panel menu | Right-click the bar (bigger, smaller, closer, farther, 1:1, unpin) |
+| Look round / zoom | Drag empty space / scroll on empty space |
+| Hide or show the room | Ctrl+Alt+F |
+| Quit | Ctrl+Alt+Q |
+
+The layout is saved to `%APPDATA%\FullImmersion\layout.json` and windows are found again by program and title
+when it starts. A log is kept beside it.
+
+How the mouse reaches a real window: the window is slid behind the room so the point you're on sits under the
+cursor, and the room keeps a one-pixel hole at the cursor's tip (`src/app/passthrough.h`).
+
+**M2, the room in the headset** (`FullImmersion.exe --vr`, SteamVR running, headset on when it starts): the
+same room and layout around you, each window its own OpenXR quad layer so text stays sharp. A small window on
+the monitor mirrors what you see; right-click it to pin a window or quit.
+
+| Do | How (Index controllers) |
+|---|---|
+| Use a window | Point at it: trigger is its left button, A its right button, the stick scrolls it |
+| Carry a panel | Grip on it (or trigger on its bar), move your hand, let go |
+| Nearer or farther / bigger or smaller | While carrying: stick up and down / left and right |
+| Pin a window, quit | Right-click the mirror window on the monitor; Ctrl+Alt+Q |
+
+The cursor follows the hand that last clicked. A window partly off screen is slid on when you point into the
+part that's off, so the click lands. The log notes frames per second and our own time per frame every 5 s.
+
+**M3, agents in the room** (any mode): agents come in through a door on `127.0.0.1` (port 7717 up; port and a
+fresh token in `%APPDATA%\FullImmersion\agent_door.json` each time the room starts). They can read the scene,
+pin, move, unpin and arrange panels, leave notes, say what they're doing, and get a PNG of the room. They show as
+name cards floating over the panel they're working on. They can't click or type into your windows: those routes
+are refused by name. The routes are listed in `src/core/agents.h`; `tools\fi.ps1` calls them, e.g.
+
+```
+tools\fi.ps1 GET /scene
+tools\fi.ps1 POST /arrange '{"panels": ["docs", "code", "terminal"], "around": 0}' -Agent Ada
+tools\fi.ps1 GET "/look?yaw=0&w=1280&h=720" -Out room.png
+```
+
+For the Switchboard (or any MCP client), `tools/fi-mcp.js` is the same as an MCP server over stdio, no
+dependencies: add a plug on PLUGS with command `node` and args `E:\FullImmersion\tools\fi-mcp.js`, and agents
+whose card allows it get `room_scene`, `room_look`, `room_arrange` and the rest. They pass their own name as `as`.
+
+`tools\e2e_m3.bat` tests the door and the MCP server end to end (it never touches the mouse or keyboard).
+
+**S0, the spikes** (done). Three small programs that proved the hard parts on Milk's PC (Windows 11, RTX 3060,
 Bigscreen Beyond on SteamVR) before the real app is built:
 
 | Spike | Proves | Run |
@@ -18,12 +69,15 @@ Bigscreen Beyond on SteamVR) before the real app is built:
 
 ## Build (Windows)
 
-Visual Studio 2022 with the C++ workload and a Windows 11 SDK. The first configure downloads the OpenXR SDK.
+Visual Studio 2026 with the C++ workload and a Windows 11 SDK. The first configure downloads the OpenXR SDK.
 
 ```
 cmake --preset windows
 cmake --build --preset release
-build\Release\s1_capture.exe --list
+build\Release\FullImmersion.exe
+build\Release\fi_tests.exe
 ```
+
+On other systems only the core and its tests build (`cmake -S . -B build && cmake --build build && ctest --test-dir build`).
 
 Each spike saves its pictures under `out\` in the folder it runs from.

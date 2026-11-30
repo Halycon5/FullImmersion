@@ -1,0 +1,550 @@
+// The room's core, tested without a window: picking, placing, layouts, finding windows again.
+#include "core/json.h"
+#include "core/agents.h"
+#include "core/room.h"
+#include "core/scene.h"
+#include "core/map.h"
+#include "core/body.h"
+#include <cstring>
+#include <cstdio>
+#include <cmath>
+
+using namespace fi;
+
+static int g_failed = 0, g_checks = 0;
+#define CHECK(cond)                                                     \
+  do {                                                                  \
+    ++g_checks;                                                         \
+    if (!(cond)) {                                                      \
+      ++g_failed;                                                       \
+      std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);       \
+    }                                                                   \
+  } while (0)
+static bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) < eps; }
+
+static void test_pick_straight_ahead() {
+  Room room;
+  Panel p;
+  p.width = 1.6f;
+  p.aspect = 0.5f;  // 1.6 x 0.8 m, 1.4 m ahead
+  room.panels.push_back(p);
+  auto h = room.pick({{0, 0, 0}, {0, 0, -1}});
+  CHECK(h && h->panel == 0 && near(h->u, 0.5f) && near(h->v, 0.5f) && near(h->t, 1.4f));
+  // The top left corner, aimed at from the eye.
+  auto c = room.pick({{0, 0, 0}, normalize({-0.79f, 0.39f, -1.4f})});
+  CHECK(c && c->u < 0.02f && c->v < 0.02f);
+  // Just outside to the right misses.
+  CHECK(!room.pick({{0, 0, 0}, normalize({0.82f, 0, -1.4f})}));
+  // Behind you misses.
+  CHECK(!room.pick({{0, 0, 0}, {0, 0, 1}}));
+}
+
+static void test_pick_turned_and_nearest() {
+  Room room;
+  Panel right;
+  right.yaw = kPi / 2;  // to your right, at +x
+  right.distance = 2;
+  room.panels.push_back(right);
+  Panel front_near, front_far;
+  front_near.distance = 1;
+  front_far.distance = 3;
+  front_far.width = 4;
+  room.panels.push_back(front_far);
+  room.panels.push_back(front_near);
+  auto h = room.pick({{0, 0, 0}, {1, 0, 0}});
+  CHECK(h && h->panel == 0 && near(h->u, 0.5f) && near(h->t, 2));
+  // u grows to the right as you look at it: a little forward of +x is the panel's left side.
+  auto l = room.pick({{0, 0, 0}, normalize({1, 0, -0.1f})});
+  CHECK(l && l->panel == 0 && l->u < 0.5f);
+  auto f = room.pick({{0, 0, 0}, {0, 0, -1}});
+  CHECK(f && f->panel == 2);
+}
+
+static void test_pick_handle() {
+  Room room;
+  Panel p;  // 1 m wide, 0.5625 m tall, 1.4 m ahead
+  room.panels.push_back(p);
+  float y = -p.panel_height() / 2 - Panel::kHandleGap - Panel::kHandleHeight / 2;
+  auto h = room.pick({{0, 0, 0}, normalize({0, y, -1.4f})});
+  CHECK(h && h->panel == 0 && h->handle);
+  auto picture = room.pick({{0, 0, 0}, normalize({0, 0.1f, -1.4f})});
+  CHECK(picture && !picture->handle);
+  // Beside the handle, below the panel: nothing.
+  CHECK(!room.pick({{0, 0, 0}, normalize({0.4f, y, -1.4f})}));
+}
+
+static void test_camera_round_trip() {
+  Camera cam;
+  cam.yaw = 0.4f;
+  cam.pitch = -0.2f;
+  float px, py;
+  Ray r = cam.ray(300, 200, 1920, 1080);
+  CHECK(cam.project(r.dir * 3.0f, 1920, 1080, px, py) && near(px, 300, 0.01f) && near(py, 200, 0.01f));
+  CHECK(!cam.project(cam.look() * -1.0f, 1920, 1080, px, py));
+  // A pixel aimed at a panel's point picks that point back.
+  Room room;
+  Panel p;
+  p.yaw = 0.3f;
+  room.panels.push_back(p);
+  room.camera = cam;
+  CHECK(cam.project(point_on(p, 0.25f, 0.75f), 1920, 1080, px, py));
+  auto h = room.pick(cam.ray(px, py, 1920, 1080));
+  CHECK(h && !h->handle && near(h->u, 0.25f, 0.01f) && near(h->v, 0.75f, 0.01f));
+  CHECK(cam.project(handle_point(p), 1920, 1080, px, py));
+  auto hh = room.pick(cam.ray(px, py, 1920, 1080));
+  CHECK(hh && hh->handle);
+}
+
+static void test_place_on_ray() {
+  float yaw, height;
+  Room::place_on_ray({{0, 0, 0}, normalize({1, 0, -1})}, 2, yaw, height);
+  CHECK(near(yaw, kPi / 4) && near(height, 0));
+  Room::place_on_ray({{0, 0, 0}, normalize({0, 1, -2})}, 2, yaw, height);
+  CHECK(near(yaw, 0) && near(height, 1));
+  Panel p;
+  p.yaw = 0.3f;
+  p.height = -0.2f;
+  Room room;
+  room.panels.push_back(p);
+  // A panel put back on the ray through its own middle lands where it was.
+  Room::place_on_ray({{0, 0, 0}, normalize(p.centre())}, p.distance, yaw, height);
+  CHECK(near(yaw, 0.3f) && near(height, -0.2f));
+}
+
+static void test_place_from_a_hand() {
+  // A hand 0.3 m right and 0.4 m down, pointing straight ahead: the panel lands ahead of the hand.
+  float yaw, height;
+  Room::place_on_ray({{0.3f, -0.4f, 0}, {0, 0, -1}}, 2, yaw, height);
+  Vec3 at{std::sin(yaw) * 2, height, -std::cos(yaw) * 2};
+  CHECK(near(at.x, 0.3f) && near(at.y, -0.4f) && at.z < 0);
+  // A hand ray rotated by a quaternion, checked against the plain direction.
+  Quat q = quat_axis_angle({0, 1, 0}, -kPi / 2);  // turned right
+  Vec3 d = rotate(q, {0, 0, -1});
+  CHECK(near(d.x, 1) && near(d.z, 0));
+}
+
+static void test_place_new_steps_aside() {
+  Room room;
+  Panel a;
+  room.place_new(a);
+  room.panels.push_back(a);
+  Panel b;
+  room.place_new(b);
+  CHECK(near(a.yaw, 0) && b.yaw > 0.1f);
+}
+
+static void test_snap() {
+  // Two panels side by side facing you, a little apart and a little off level: the second snaps flush and level.
+  std::vector<Panel> ps(2);
+  ps[0].width = ps[1].width = 1;
+  ps[1].anchor = ps[0].anchor;
+  ps[1].set_pose({1.05f, 0.04f, -1.4f}, {0, 0, 1});
+  ps[0].set_pose({0, 0, -1.4f}, {0, 0, 1});
+  CHECK(snap_to_panels(ps, 1));
+  Vec3 c = ps[1].centre();
+  CHECK(std::fabs(c.x - 1.006f) < 1e-3f && std::fabs(c.y) < 1e-3f && std::fabs(c.z + 1.4f) < 1e-3f);
+  // Under it, nearly lined up on the left: under it, left edges together.
+  ps[1].width = 0.6f;
+  ps[1].set_pose({-0.15f, -(0.5f * 9 / 16 + 0.3f * 9 / 16) - 0.05f, -1.4f}, {0, 0, 1});
+  CHECK(snap_to_panels(ps, 1));
+  c = ps[1].centre();
+  CHECK(std::fabs(c.x + 0.2f) < 1e-3f && std::fabs(c.y + (0.5f + 0.3f) * 9 / 16 + 0.006f) < 1e-3f);
+  // Far off, or turned away: left alone.
+  ps[1].set_pose({3, 0, -1.4f}, {0, 0, 1});
+  CHECK(!snap_to_panels(ps, 1));
+  ps[1].set_pose({1.05f, 0, -1.4f}, {1, 0, 0});
+  CHECK(!snap_to_panels(ps, 1));
+  // set_pose keeps where it's put and which way it faces.
+  ps[1].set_pose({2, 1, 3}, {-1, 0, 0});
+  CHECK(length(ps[1].centre() - Vec3{2, 1, 3}) < 1e-4f && dot(ps[1].forward(), {1, 0, 0}) > 0.999f);
+}
+
+static void test_open_anywhere() {
+  // Away from the desk, turned round: a new panel is in front of you, facing you.
+  Room room;
+  room.camera.pos = {5, 0.3f, 7};
+  room.camera.yaw = kPi / 2;  // looking along +x
+  Panel p;
+  room.place_new(p);
+  Vec3 c = p.centre();
+  CHECK(near(c.x, 5 + p.distance) && near(c.z, 7) && near(c.y, 0.3f));
+  Vec3 to_you = room.camera.pos - c;
+  CHECK(dot(p.forward() * -1.0f, normalize(Vec3{to_you.x, 0, to_you.z})) > 0.99f);
+  // Seen from there, it's picked straight ahead.
+  auto hit = room.pick({room.camera.pos, {1, 0, 0}});
+  CHECK(!hit);  // not yet in the room's list
+  room.panels.push_back(p);
+  hit = room.pick({room.camera.pos, {1, 0, 0}});
+  CHECK(hit && near(hit->u, 0.5f) && near(hit->v, 0.5f));
+  // Anchored somewhere else, it stays put, and now faces there.
+  room.panels[0].anchor_at({5, 0.3f, 9});
+  CHECK(length(room.panels[0].centre() - c) < 1e-4f);
+  // And it survives a save.
+  Room back;
+  room.panels[0].exe = "x.exe";
+  CHECK(back.from_json(room.to_json()) && back.panels.size() == 1 && length(back.panels[0].centre() - c) < 1e-3f);
+}
+
+// A two-bone body as the converter writes it: hips at 1 m, a head 0.6 m above; a vertex on each.
+static std::string tiny_fibody() {
+  std::string b = "FIBD";
+  auto u32 = [&](uint32_t v) { b.append((const char*)&v, 4); };
+  auto f32 = [&](float v) { b.append((const char*)&v, 4); };
+  u32(1), u32(2), u32(2), u32(3), u32(1);
+  auto joint = [&](int parent, float ty, float wy, const char* name) {
+    int32_t p = parent;
+    b.append((const char*)&p, 4);
+    float trs[10] = {0, ty, 0, 0, 0, 0, 1, 1, 1, 1};
+    for (float f : trs) f32(f);
+    float ib[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -wy, 0, 1};
+    for (float f : ib) f32(f);
+    uint16_t n = uint16_t(std::strlen(name));
+    b.append((const char*)&n, 2);
+    b += name;
+  };
+  joint(-1, 1.0f, 1.0f, "hips");
+  joint(0, 0.6f, 1.6f, "head");
+  auto vert = [&](float x, float y, float z, uint16_t j) {
+    float f[8] = {x, y, z, 0, 0, 1, 0, 0};
+    for (float v : f) f32(v);
+    uint16_t js[4] = {j, 0, 0, 0};
+    b.append((const char*)js, 8);
+    float w[4] = {1, 0, 0, 0};
+    for (float v : w) f32(v);
+  };
+  vert(0, 1.0f, 0.2f, 0);  // on the hips, a little ahead (the model faces +z)
+  vert(0, 1.7f, 0, 1);     // on the head
+  u32(0), u32(1), u32(0);
+  u32(0), u32(3);
+  float rgba[4] = {1, 1, 1, 1};
+  for (float f : rgba) f32(f);
+  uint16_t n = 4;
+  b.append((const char*)&n, 2);
+  b += "core";
+  return b;
+}
+
+static void test_body() {
+  BodyModel m;
+  std::string err;
+  CHECK(m.read(tiny_fibody(), err));
+  CHECK(m.bone("head") == 1 && m.bone("tail") == -1);
+  CHECK(!BodyModel{}.read("FIBD", err));
+  Body body;
+  body.set_model(m);
+  BodyPose p;
+  p.feet = {3, -1.6f, 4};
+  p.yaw = kPi / 2;  // facing +x
+  p.first_person = false;
+  body.update(p);
+  const auto& v = body.vertices();
+  // Its front is where you face, its feet where yours are.
+  CHECK(near(v[0].px, 3.2f) && near(v[0].py, -0.6f) && near(v[0].pz, 4));
+  CHECK(near(v[1].py, 0.1f));
+  CHECK(v[0].nx > 0.99f);
+  // In first person the head folds away into the neck.
+  p.first_person = true;
+  body.update(p);
+  CHECK(near(body.vertices()[1].py, -0.6f + 0.6f, 0.01f));
+  // Walking at 1.4 m/s for 10 s lands a foot every step: about 1.4 * 10 / 0.7 of them.
+  p.speed = 1.4f;
+  p.dt = 1.0f / 60;
+  int steps = 0;
+  for (int i = 0; i < 600; ++i) steps += body.update(p);
+  CHECK(steps >= 17 && steps <= 23);
+}
+
+static void test_json_round_trip() {
+  Room room;
+  room.camera.yaw = 0.25f;
+  room.camera.pitch = -0.1f;
+  Panel p;
+  p.exe = "chrome.exe";
+  p.title = "Tab \"one\" \\ ü";
+  p.yaw = -0.5f;
+  p.height = 0.3f;
+  p.width = 1.25f;
+  p.aspect = 0.5625f;
+  p.window = 1234;  // never saved: handles don't outlive a session
+  room.panels.push_back(p);
+  Room back;
+  CHECK(back.from_json(room.to_json()));
+  CHECK(back.panels.size() == 1);
+  if (!back.panels.empty()) {
+    auto& q = back.panels[0];
+    CHECK(q.exe == "chrome.exe" && q.title == p.title && q.window == 0);
+    CHECK(near(q.yaw, -0.5f) && near(q.height, 0.3f) && near(q.width, 1.25f) && near(q.aspect, 0.5625f));
+  }
+  CHECK(near(back.camera.yaw, 0.25f) && near(back.camera.pitch, -0.1f));
+  Room empty;
+  CHECK(back.from_json(empty.to_json()) && back.panels.empty());
+}
+
+static void test_json_rejects() {
+  Room room;
+  room.panels.push_back(Panel{});
+  CHECK(!room.from_json("{"));
+  CHECK(!room.from_json("{\"version\": 2}"));
+  CHECK(!room.from_json("[1,2]"));
+  CHECK(!room.from_json("{\"version\": 1} trailing"));
+  CHECK(room.panels.size() == 1);  // untouched by a bad layout
+  json::Value v;
+  CHECK(json::parse("{\"a\": [1, -2.5e2, true, null, \"\\u00e9\\ud83e\\udd8a\"]}", v));
+  CHECK(v.get("a") && v.get("a")->a.size() == 5 && v.get("a")->a[1].n == -250);
+  CHECK(v.get("a")->a[4].s == "\xC3\xA9\xF0\x9F\xA6\x8A");
+}
+
+static void test_reattach() {
+  std::vector<Panel> panels(3);
+  panels[0].exe = "notepad.exe";
+  panels[0].title = "b.txt - Notepad";
+  panels[1].exe = "notepad.exe";
+  panels[1].title = "gone.txt - Notepad";
+  panels[2].exe = "discord.exe";
+  panels[2].title = "Discord";
+  std::vector<OpenWindow> open = {{10, "notepad.exe", "a.txt - Notepad"},
+                                  {11, "notepad.exe", "b.txt - Notepad"},
+                                  {12, "chrome.exe", "x"}};
+  int n = reattach(panels, open);
+  CHECK(n == 2);
+  CHECK(panels[0].window == 11);  // the exact title wins over the first of its program
+  CHECK(panels[1].window == 10 && panels[1].title == "a.txt - Notepad");
+  CHECK(panels[2].window == 0);
+  CHECK(reattach(panels, open) == 0);  // nothing found twice
+}
+
+static AgentRequest post(const char* path, const char* body, const char* who = "Ada") {
+  AgentRequest r;
+  r.method = "POST";
+  r.path = path;
+  r.body = body;
+  r.agent = who;
+  return r;
+}
+
+static void test_agents_arrange_a_workspace() {
+  Room room;
+  std::vector<OpenWindow> open = {{10, "chrome.exe", "Docs - Chrome"}, {11, "Code.exe", "main.cpp - VS Code"},
+                                  {12, "WindowsTerminal.exe", "Terminal"}};
+  AgentDesk desk(room);
+  desk.open_windows = [&] { return open; };
+  desk.pin = [&](const OpenWindow& w) {
+    Panel p;
+    p.window = w.window, p.exe = w.exe, p.title = w.title;
+    room.place_new(p);
+    room.panels.push_back(p);
+    return int(room.panels.size()) - 1;
+  };
+  CHECK(desk.handle(post("/pin", R"({"match": "vs code", "yaw": 0})"), 0).status == 200);
+  CHECK(desk.handle(post("/pin", R"({"match": "terminal.exe"})"), 0).status == 200);  // by program
+  CHECK(desk.handle(post("/pin", R"({"window": 10, "width": 0.8})"), 0).status == 200);
+  CHECK(desk.handle(post("/pin", R"({"window": 10})"), 0).status == 409);  // already pinned
+  CHECK(desk.handle(post("/pin", R"({"match": "nothing like it"})"), 0).status == 404);
+  CHECK(desk.handle(post("/pin", R"({"match": "docs"})"), 0).status == 409);  // only a pinned one matches
+  CHECK(room.panels.size() == 3 && room.panels[2].width == 0.8f);
+
+  // Docs left, code in the middle, the terminal right, round straight ahead.
+  auto r = desk.handle(post("/arrange", R"({"panels": ["docs", "main.cpp", "terminal"], "around": 0, "distance": 1.5})"), 0);
+  CHECK(r.status == 200);
+  CHECK(room.panels[2].yaw < room.panels[0].yaw && room.panels[0].yaw < room.panels[1].yaw);
+  CHECK(std::fabs(room.panels[0].yaw) < 0.2f);  // the middle one is near straight ahead
+  CHECK(room.panels[1].distance == 1.5f);
+  // Neighbours don't overlap: the gap between edges along the circle is about the gap asked for.
+  float edge_gap = (room.panels[0].yaw - room.panels[2].yaw) * 1.5f - (room.panels[0].width + room.panels[2].width) / 2;
+  CHECK(std::fabs(edge_gap - 0.06f) < 0.001f);
+
+  CHECK(desk.handle(post("/move", R"({"panel": "terminal", "yaw": 90, "height": 0.2})"), 0).status == 200);
+  CHECK(std::fabs(room.panels[1].yaw - kPi / 2) < 1e-4f && room.panels[1].height == 0.2f);
+  CHECK(desk.handle(post("/move", R"({"panel": 7})"), 0).status == 404);
+  CHECK(desk.changed);
+}
+
+static void test_agents_presence_notes_and_refusals() {
+  Room room;
+  Panel p;
+  p.exe = "chrome.exe", p.title = "Docs";
+  room.panels.push_back(p);
+  AgentDesk desk(room);
+  CHECK(desk.handle(post("/presence", R"({"state": "working", "says": "on it", "looking_at": "docs"})"), 1000).status == 200);
+  CHECK(desk.handle(post("/presence", R"({"state": "waiting"})", "Bea"), 1000).status == 200);
+  CHECK(desk.agents.size() == 2 && desk.agents[0].looking_at == 0 && desk.agents[0].says == "on it");
+  CHECK(desk.agents[0].yaw != desk.agents[1].yaw);  // they don't stand on each other
+  desk.tick(1000 + AgentDesk::kSaysMs + 1);
+  CHECK(desk.agents[0].says.empty());  // what was said fades
+  desk.tick(1000 + AgentDesk::kAgentTimeoutMs + 1);
+  CHECK(desk.agents.empty());  // and agents not heard from leave
+
+  auto n = desk.handle(post("/note", R"({"text": "read this first", "near": 0})"), 0);
+  CHECK(n.status == 200 && desk.notes.size() == 1 && desk.notes[0].yaw > room.panels[0].yaw);
+  CHECK(desk.handle(post("/unnote", R"({"id": 1})"), 0).status == 200 && desk.notes.empty());
+
+  CHECK(desk.handle(post("/click", R"({"panel": 0, "u": 0.5, "v": 0.5})"), 0).status == 403);
+  CHECK(desk.handle(post("/type", R"({"text": "hi"})"), 0).status == 403);
+  CHECK(desk.handle(post("/move", "not json"), 0).status == 400);
+
+  AgentRequest get;
+  get.method = "GET";
+  get.path = "/scene";
+  auto s = desk.handle(get, 0);
+  json::Value v;
+  CHECK(s.status == 200 && json::parse(s.body, v) && v.get("panels") && v.get("panels")->a.size() == 1);
+}
+
+static void test_city8_apartment() {
+  Scene s = make_city8_apartment(-1.2f);
+  CHECK(s.triangles() > 100 && !s.lights.empty());
+  CHECK(s.can_stand(0, 0));          // you start in the middle
+  CHECK(!s.can_stand(0, -10));       // not out of the window
+  Vec3 p{100, 0, -100};
+  s.clamp_to_floor(p);
+  CHECK(s.can_stand(p.x, p.z));
+  // The room's big surfaces (walls, floor, ceiling) face into it, toward where you stand.
+  int facing_away = 0;
+  for (size_t i = 0; i + 3 < s.vertices.size(); i += 4) {
+    Vec3 mid{0, 0, 0};
+    for (int k = 0; k < 4; ++k) mid = mid + Vec3{s.vertices[i + k].px, s.vertices[i + k].py, s.vertices[i + k].pz} * 0.25f;
+    Vec3 n{s.vertices[i].nx, s.vertices[i].ny, s.vertices[i].nz};
+    bool inside = std::fabs(mid.x) < 4.3f && mid.z > -4.7f && mid.z < 3.5f && mid.y > -1.3f && mid.y < 2.1f;
+    Vec3 e1{s.vertices[i + 1].px - s.vertices[i].px, s.vertices[i + 1].py - s.vertices[i].py, s.vertices[i + 1].pz - s.vertices[i].pz};
+    Vec3 e2{s.vertices[i + 3].px - s.vertices[i].px, s.vertices[i + 3].py - s.vertices[i].py, s.vertices[i + 3].pz - s.vertices[i].pz};
+    bool big = length(cross(e1, e2)) > 3.0f;  // the walls, floor and ceiling (not the backs of boxes against them)
+    bool wall = inside && big && (std::fabs(std::fabs(mid.x) - 4.2f) < 0.02f || std::fabs(mid.z - 3.4f) < 0.02f ||
+                           std::fabs(mid.z + 4.6f) < 0.02f || std::fabs(mid.y + 1.2f) < 0.01f || std::fabs(mid.y - 2.0f) < 0.005f);
+    if (wall && dot(n, Vec3{0, 0, 0} - mid) <= 0) {
+      ++facing_away;
+      std::printf("  faces away: quad at (%.2f %.2f %.2f) normal (%.1f %.1f %.1f)\n", mid.x, mid.y, mid.z, n.x, n.y, n.z);
+    }
+  }
+  CHECK(facing_away == 0);
+  // Batches cover every index once.
+  uint32_t total = 0;
+  for (auto& b : s.batches) total += b.count;
+  CHECK(total == s.indices.size());
+}
+
+static void test_rig() {
+  Rig rig;
+  rig.pos = {1, 0, -2};
+  rig.yaw = kPi / 2;  // turned to face right (+x)
+  Pose local;
+  local.position = {0, 1.6f, -1};  // a metre ahead of the play space's middle
+  Pose room = rig.to_room(local);
+  CHECK(near(room.position.x, 2) && near(room.position.y, 1.6f) && near(room.position.z, -2));
+  Vec3 fwd = rotate(room.orientation, {0, 0, -1});
+  CHECK(near(fwd.x, 1) && near(fwd.z, 0));
+  Pose back = rig.to_local(room);
+  CHECK(near(back.position.x, 0) && near(back.position.y, 1.6f) && near(back.position.z, -1));
+  Vec3 bf = rotate(back.orientation, {0, 0, -1});
+  CHECK(near(bf.x, 0) && near(bf.z, -1));
+  // A camera that has walked picks from where it stands.
+  Room r;
+  Panel p;
+  p.yaw = 0, p.distance = 1.4f, p.height = 0, p.width = 1, p.aspect = 0.6f;
+  r.panels.push_back(p);
+  r.camera.pos = {0, 0, 0.6f};
+  Ray ray = r.camera.ray(640, 360, 1280, 720);
+  auto h = r.pick(ray);
+  CHECK(h && near(h->t, 2.0f));
+}
+
+static std::string fisc_of(const Scene& s) {
+  std::string b = "FISC";
+  auto put = [&](const void* p, size_t n) { b.append(static_cast<const char*>(p), n); };
+  uint32_t head[4] = {1, uint32_t(s.vertices.size()), uint32_t(s.indices.size()), uint32_t(s.batches.size())};
+  put(head, sizeof head);
+  put(s.vertices.data(), s.vertices.size() * sizeof(SceneVertex));
+  put(s.indices.data(), s.indices.size() * 4);
+  for (auto& bt : s.batches) {
+    uint16_t len = uint16_t(bt.texture.size());
+    put(&bt.first, 4), put(&bt.count, 4), put(&len, 2), put(bt.texture.data(), len);
+  }
+  return b;
+}
+
+static void test_map() {
+  // A floor 10 m square at y 0, a wall across it at x = 2, a 0.3 m step up beyond z = 3.
+  Scene src;
+  src.quad("concretefloor005a", {-5, 0, -5}, {10, 0, 0}, {0, 0, 10});
+  src.quad("brickwall040c", {2, 3, -5}, {0, 0, 10}, {0, -3, 0});
+  src.quad("woodfloor001a", {-5, 0.3f, 3}, {7, 0, 0}, {0, 0, 2});
+  src.quad("toolsnodraw", {-5, 5, -5}, {10, 0, 0}, {0, 0, 10});
+  std::string bytes = fisc_of(src);
+  Scene s;
+  std::string err;
+  CHECK(read_fisc(bytes, s, err) && s.vertices.size() == 16 && s.batches.size() == 4);
+  CHECK(!read_fisc(bytes.substr(0, 40), s, err));
+  CHECK(read_fisc(bytes, s, err));
+  CHECK(s.batches[1].texture == "brickwall040c");
+
+  std::set<std::string> have{"woodfloor001a"};
+  CHECK(look_of("toolsnodraw", have).skip);
+  CHECK(look_of("woodfloor001a", have).texture == "map/woodfloor001a.png");
+  CHECK(look_of("glasswindow070c", have).shade == Shade::Add);
+  CHECK(look_of("citadel_metalwall077a", have).texture == "metalwall054a.png");
+  CHECK(look_of("console-rations", {"console-rations"}).shade == Shade::Glow);
+  dress_map(s, have);
+  CHECK(s.batches.size() == 3);
+
+  Collider c;
+  c.build(s);
+  float y = -9;
+  CHECK(c.ground(0, 0, 1, 5, y) && near(y, 0));
+  CHECK(c.ground(0, 4, 1, 5, y) && near(y, 0.3f));  // the step's top, the highest floor under you
+  CHECK(c.floor_kind(0, 4, 1, 5) == StepKind::Wood && c.floor_kind(0, 0, 1, 5) == StepKind::Concrete);
+  CHECK(step_kind("citadel_metalwall077a") == StepKind::Metal && step_kind("blendgrassdirt01") == StepKind::Dirt);
+  CHECK(c.blocked({1, 1, 0}, {3, 1, 0}, 0.25f));
+  CHECK(!c.blocked({-1, 1, 0}, {1, 1, 0}, 0.25f));
+  Vec3 f = c.walk({1.5f, 0, 0}, 1.0f, 0.2f);  // into the wall: slides along it
+  CHECK(f.x < 2 && near(f.z, 0.2f));
+  f = c.walk({0, 0, 2.8f}, 0, 0.4f);  // up the step
+  CHECK(near(f.y, 0.3f) && near(f.z, 3.2f));
+  f = c.walk({0, 0, 4.9f}, 0, 0.5f);  // off the edge of the world: stays put
+  CHECK(near(f.z, 4.9f));
+  float along = -1;
+  Vec3 wn;
+  CHECK(c.wall_on({0, 1, 0}, {4, 1, 0}, along, wn) && near(along, 0.5f) && near(wn.x, -1));
+  CHECK(!c.wall_on({0, 1, 0}, {1.5f, 1, 0}, along, wn));
+
+  place_map(s, {0, 0, 0}, kPi / 2, -1.2f);  // facing +x becomes facing ahead
+  CHECK(near(s.floor_y, -1.2f) && !s.lights.empty() && s.fog_density > 0);
+  Collider c2;
+  c2.build(s);
+  CHECK(c2.blocked({0, 0, 0}, {0, 0, -3}, 0.25f));  // the wall that was at x = 2 is now ahead
+  {  // a sign lights what's in front of it, in its colour
+    Scene g;
+    g.vertices = {{0, 0, 0, 0, 0, 1, 0, 0}, {2, 0, 0, 0, 0, 1, 1, 0}, {0, 2, 0, 0, 0, 1, 0, 1}};
+    g.indices = {0, 1, 2};
+    SceneBatch b;
+    b.texture = "map/greensign.png", b.shade = Shade::Glow, b.first = 0, b.count = 3;
+    g.batches = {b};
+    light_from_signs(g, [](const std::string& t) { return std::array<float, 3>{0.1f, t == "map/greensign.png" ? 0.8f : 0.f, 0.2f}; });
+    CHECK(g.lights.size() == 1);
+    if (!g.lights.empty()) {
+      CHECK(g.lights[0].pos.z > 0.4f && g.lights[0].pos.z < 0.6f);
+      CHECK(g.lights[0].rgb[1] > g.lights[0].rgb[0] * 4);
+    }
+  }
+}
+
+int main() {
+  test_pick_straight_ahead();
+  test_pick_turned_and_nearest();
+  test_pick_handle();
+  test_camera_round_trip();
+  test_place_on_ray();
+  test_place_from_a_hand();
+  test_place_new_steps_aside();
+  test_open_anywhere();
+  test_snap();
+  test_body();
+  test_json_round_trip();
+  test_json_rejects();
+  test_reattach();
+  test_agents_arrange_a_workspace();
+  test_agents_presence_notes_and_refusals();
+  test_city8_apartment();
+  test_rig();
+  test_map();
+  std::printf("%d checks, %d failed\n", g_checks, g_failed);
+  return g_failed ? 1 : 0;
+}
