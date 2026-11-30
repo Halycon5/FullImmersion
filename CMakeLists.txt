@@ -8,7 +8,7 @@ enable_testing()
 
 # fi_core: the room itself (panels, pointing, layouts). No platform, no GPU: builds and tests anywhere.
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
-            src/core/body.cpp src/core/sophont.cpp)
+            src/core/body.cpp src/core/sophont.cpp src/core/sophont_eyes.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_tests tests/test_core.cpp)

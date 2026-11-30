@@ -1,6 +1,7 @@
 // A sophont: RZ Engine's body, worn and moved as RZ does it (core/sophont.h).
 #include "core/sophont.h"
 
+#include "core/sophont_eyes.h"
 #include "rz/asset/avatar_choices.h"
 #include "rz/asset/avatar_cuts.h"
 #include "rz/asset/avatar_load.h"
@@ -87,6 +88,7 @@ struct Sophont::Impl {
   rz::BodyAnimator anim;
   rz::SpringBones springs;
   Vec3 springs_at;
+  SophontEyes eyes;  // (the RZ core's ring eyes; not ready for an avatar whose eyes aren't rings)
   std::vector<rz::Mat4> nodes, joints;
   rz::Mat4 place = rz::Mat4::identity();
   rz::Vec3 eye_model{};
@@ -175,6 +177,15 @@ bool Sophont::load(SophontLook& look, std::string& err, uint32_t seed) {
   d->legs = rz::leg_rig(m, d->mpu);
   d->springs.only(m, d->shown);
   d->springs.reset();
+  // Its ring eyes, resting in the look's Eye shape (its option's label a shape's name in eyes.txt).
+  if (d->eyes.load(d->pack.dir, m)) {
+    int rest = -1;
+    for (size_t c = 0; c < d->pack.choices.size() && c < d->picks.size(); ++c) {
+      const rz::AvatarChoice& ch = d->pack.choices[c];
+      if (ch.name == "Eye shape" && d->picks[c] >= 0 && d->picks[c] < (int)ch.labels.size()) rest = d->eyes.shape(ch.labels[d->picks[c]]);
+    }
+    d->eyes.start(rest, seed);
+  }
 
   // Each material's colour, as the look tints it.
   const auto palette = read_palette(look.avatar_dir);
@@ -274,6 +285,18 @@ void Sophont::update(const SophontMotion& mo) {
   if (length(mo.feet - d.springs_at) > 3.0f) d.springs.reset();  // (a jump across the room: not a swing)
   d.springs_at = mo.feet;
   d.springs.update(m, d.place, d.mpu, dt, &d.nodes);
+  if (d.eyes.ready()) {
+    // Where it looks, within its head as the head is turned now (RZ turns the head most of the way; the eyes look the
+    // rest, all the way across at 35 degrees off and up at 30). The model faces -z, +x its right.
+    rz::Vec3 dir = rz::look_dir(-mo.look_yaw, mo.look_pitch);
+    const int hd = m.bone(rz::HumanBone::Head);
+    if (hd >= 0) dir = rz::mat_dir(rz::mat_inverse_affine(d.nodes[hd] * rz::mat_inverse_affine(m.nodes[hd].rest_world)), dir);
+    dir = rz::normalize(dir);
+    const float look[2] = {std::clamp(std::atan2(dir.x, -dir.z) / 0.6f, -1.0f, 1.0f),
+                           std::clamp(std::atan2(dir.y, std::sqrt(dir.x * dir.x + dir.z * dir.z)) / 0.5f, -1.0f, 1.0f)};
+    d.eyes.tick(dt, look);
+    if (!mo.first_person) d.eyes.apply(m, &d.nodes);  // (seen out of: left shrunk away with the head)
+  }
   if (mo.first_person) {  // (the springs swing the ears and hair out of the shrunk head again: shrunk after them)
     const int top = m.bone(rz::HumanBone::Neck) >= 0 ? m.bone(rz::HumanBone::Neck) : m.bone(rz::HumanBone::Head);
     if (top >= 0) rz::shrink_from(m, top, &d.nodes);

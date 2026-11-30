@@ -20,6 +20,51 @@ static double secs(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// With FI_DUMP=<path prefix>: its triangles now, as a coloured PLY at <prefix><name> (z from `z0`, its feet's).
+static void dump(Sophont& s, const char* name, float z0) {
+  const char* prefix = std::getenv("FI_DUMP");
+  if (!prefix) return;
+  const auto& vs = s.vertices();
+  FILE* o = std::fopen((std::string(prefix) + name).c_str(), "wb");
+  if (!o) return;
+  std::fprintf(o, "ply\nformat ascii 1.0\nelement vertex %zu\nproperty float x\nproperty float y\nproperty float z\n"
+                  "property float nx\nproperty float ny\nproperty float nz\nproperty uchar red\nproperty uchar green\nproperty uchar blue\n"
+                  "element face %zu\nproperty list uchar int vertex_indices\nend_header\n", vs.size(), s.indices().size() / 3);
+  std::vector<const SophontBatch*> of(vs.size());
+  for (auto& b : s.batches())
+    for (uint32_t i = b.first; i < b.first + b.count; ++i) of[s.indices()[i]] = &b;
+  for (size_t i = 0; i < vs.size(); ++i) {
+    auto c = [&](int k) { return int(255 * std::pow(std::min(1.f, of[i] ? of[i]->rgba[k] : 1.f), 1 / 2.2f)); };
+    std::fprintf(o, "%f %f %f %f %f %f %d %d %d\n", vs[i].px, vs[i].py, vs[i].pz - z0, vs[i].nx, vs[i].ny, vs[i].nz, c(0), c(1), c(2));
+  }
+  for (size_t i = 0; i + 2 < s.indices().size(); i += 3)
+    std::fprintf(o, "3 %u %u %u\n", s.indices()[i], s.indices()[i + 1], s.indices()[i + 2]);
+  std::fclose(o);
+}
+
+// One eye's glow (the one at lower x): how wide and tall it is now, and its middle. False if nothing glows.
+static bool eye_glow(Sophont& s, float* w, float* h, Vec3* mid) {
+  const auto& vs = s.vertices();
+  float cx = 0;
+  int n = 0;
+  for (auto& b : s.batches())
+    if (b.glow)
+      for (uint32_t i = b.first; i < b.first + b.count; ++i) cx += vs[s.indices()[i]].px, ++n;
+  if (!n) return false;
+  cx /= n;
+  Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+  for (auto& b : s.batches())
+    if (b.glow)
+      for (uint32_t i = b.first; i < b.first + b.count; ++i) {
+        const SceneVertex& v = vs[s.indices()[i]];
+        if (v.px > cx) continue;
+        lo = {std::min(lo.x, v.px), std::min(lo.y, v.py), std::min(lo.z, v.pz)};
+        hi = {std::max(hi.x, v.px), std::max(hi.y, v.py), std::max(hi.z, v.pz)};
+      }
+  *w = hi.x - lo.x, *h = hi.y - lo.y, *mid = (lo + hi) * 0.5f;
+  return true;
+}
+
 int main(int argc, char** argv) {
   const char* dir = argc > 1 ? argv[1] : std::getenv("FI_RZ_AVATAR");
   if (!dir || !*dir) {
@@ -47,6 +92,7 @@ int main(int argc, char** argv) {
   int steps = 0, frames = 0;
   double skin_time = 0;
   float top = -1e9f, bottom = 1e9f;
+  float eye_tall = 0, eye_shut = 1e9f, eye_off = 0;
   for (int f = 0; f < 75 * 7; ++f) {
     float t = f / 75.f;
     float v = t < 1 ? 0 : t < 5 ? 1.4f : 4.0f;
@@ -58,22 +104,13 @@ int main(int argc, char** argv) {
     auto t1 = std::chrono::steady_clock::now();
     const auto& vs = s.vertices();
     skin_time += secs(t1), ++frames;
-    if (const char* dump = std::getenv("FI_DUMP"); dump && (f == 75 * 3 || f == 75 * 6)) {  // a frame walking, one running
-      std::string path = std::string(dump) + (f == 75 * 3 ? "_walk.ply" : "_run.ply");
-      FILE* o = std::fopen(path.c_str(), "wb");
-      std::fprintf(o, "ply\nformat ascii 1.0\nelement vertex %zu\nproperty float x\nproperty float y\nproperty float z\n"
-                      "property float nx\nproperty float ny\nproperty float nz\nproperty uchar red\nproperty uchar green\nproperty uchar blue\n"
-                      "element face %zu\nproperty list uchar int vertex_indices\nend_header\n", vs.size(), s.indices().size() / 3);
-      std::vector<const SophontBatch*> of(vs.size());
-      for (auto& b : s.batches())
-        for (uint32_t i = b.first; i < b.first + b.count; ++i) of[s.indices()[i]] = &b;
-      for (size_t i = 0; i < vs.size(); ++i) {
-        auto c = [&](int k) { return int(255 * std::pow(std::min(1.f, of[i] ? of[i]->rgba[k] : 1.f), 1 / 2.2f)); };
-        std::fprintf(o, "%f %f %f %f %f %f %d %d %d\n", vs[i].px, vs[i].py, vs[i].pz - m.feet.z, vs[i].nx, vs[i].ny, vs[i].nz, c(0), c(1), c(2));
-      }
-      for (size_t i = 0; i + 2 < s.indices().size(); i += 3)
-        std::fprintf(o, "3 %u %u %u\n", s.indices()[i], s.indices()[i + 1], s.indices()[i + 2]);
-      std::fclose(o);
+    if (f == 75 * 3) dump(s, "_walk.ply", m.feet.z);  // (a frame walking, one running: FI_DUMP's)
+    if (f == 75 * 6) dump(s, "_run.ply", m.feet.z);
+    float w, h;
+    Vec3 mid;
+    if (eye_glow(s, &w, &h, &mid)) {
+      eye_tall = std::max(eye_tall, h), eye_shut = std::min(eye_shut, h);
+      eye_off = std::max(eye_off, length(mid - s.eye()));
     }
     if (f == 75 * 7 - 1)
       for (auto& x : vs) {
@@ -89,6 +126,13 @@ int main(int argc, char** argv) {
   CHECK(e.y > 1.3f && e.y < 1.9f);
   // Facing yaw 0 looks down -z: its eyes ahead of (or over) its feet, not behind them.
   CHECK(e.z - m.feet.z < 0.15f);
+
+  // Its ring eyes: a centimetre or two tall, in their sockets by its eyes, blinking now and then.
+  std::printf("ring eyes: %.1f cm tall open, %.1f cm at their most shut; %.1f cm from its eyes' middle at most\n",
+              100 * eye_tall, 100 * eye_shut, 100 * eye_off);
+  CHECK(eye_tall > 0.01f && eye_tall < 0.05f);
+  CHECK(eye_shut < 0.4f * eye_tall);
+  CHECK(eye_off < 0.08f);
 
   // Seen out of: the head shrunk away, so nothing is left up at the eyes.
   m.first_person = true;
@@ -108,6 +152,29 @@ int main(int argc, char** argv) {
   std::printf("%zu choices, e.g. %s = %s\n", cs.size(), cs.empty() ? "-" : cs[0].name.c_str(),
               cs.empty() || cs[0].options.empty() ? "-" : cs[0].options[std::min<size_t>(cs[0].worn, cs[0].options.size() - 1)].c_str());
   CHECK(cs.size() > 10);
+
+  // Another Eye shape worn: a slit, much taller than it's wide (Round is as wide as it's tall).
+  {
+    SophontLook slit = look;
+    for (auto& c : slit.choices)
+      if (c.first == "Eye shape") c.second = 3;  // (avatar.txt's options: Round, Bean, Dot, Slit, ...)
+    Sophont t;
+    CHECK(t.load(slit, err, 1234));
+    SophontMotion still;
+    still.dt = 1 / 75.f;
+    float round_w = 0, round_h = 0, slit_w = 0, slit_h = 0;
+    Vec3 mid;
+    for (int f = 0; f < 30; ++f) {  // (the tallest of a few frames: not caught mid-blink)
+      float w, h;
+      t.update(still);
+      if (eye_glow(t, &w, &h, &mid) && h > slit_h) slit_w = w, slit_h = h, dump(t, "_slit.ply", 0);
+      s.update(still);
+      if (eye_glow(s, &w, &h, &mid) && h > round_h) round_w = w, round_h = h;
+    }
+    std::printf("eye shapes: Round %.1f x %.1f cm, Slit %.1f x %.1f cm\n", 100 * round_w, 100 * round_h, 100 * slit_w, 100 * slit_h);
+    CHECK(round_h < 1.5f * round_w && round_w < 1.5f * round_h);
+    CHECK(slit_h > 2.5f * slit_w);
+  }
   std::printf(failed ? "sophont: %d FAILED\n" : "sophont: all good\n", failed);
   return failed ? 1 : 0;
 }
