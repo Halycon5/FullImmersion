@@ -27,6 +27,10 @@
 // that captures leave out shows at the top of the monitor for Milk alone. Ctrl+Alt+L goes round: automatic,
 // always on, off. In the headset, the mirror fills the monitor while live, so viewers see what she sees.
 // Windows slid under the pointer go back where they were when it leaves them (src/app/passthrough.h).
+//
+// Shops: signs round the city, each a board of programs, folders, links and scripts (src/app/shops_app.h; the
+// list is %APPDATA%\FullImmersion\shops.json). Click a line (or pull the trigger on it): it opens, and its
+// window comes up as a panel in front of you. Right-click empty space, Shops: put one where you stand.
 #include "app/agent_door.h"
 #include "app/cards.h"
 #include "app/live_overlay.h"
@@ -35,6 +39,7 @@
 #include "app/passthrough.h"
 #include "app/phone_screen.h"
 #include "app/renderer.h"
+#include "app/shops_app.h"
 #include "app/xr.h"
 #include "core/map.h"
 #include "core/body.h"
@@ -68,6 +73,7 @@ constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3,
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
+constexpr UINT kMenuShopEdit = 1990, kMenuShopScripts = 1991, kMenuShopHere = 2000;  // + the shop
 
 std::wstring data_dir() {
   PWSTR p = nullptr;
@@ -184,6 +190,12 @@ struct App {
   std::vector<ID3D11ShaderResourceView*> extra_pictures;
   std::vector<Beam> agent_beams;
 
+  // --- shops ---
+  std::unique_ptr<ShopFront> shops;
+  bool map_on = false;  // RP_City8 is loaded, placed round the desk like this
+  Vec3 map_spawn;
+  float map_spawn_yaw = 0;
+
   // --- the headset (M2) ---
   bool vr = false;
   std::unique_ptr<Xr> xr;
@@ -197,6 +209,7 @@ struct App {
     float scroll = 0;                                   // stick scroll not sent yet, in wheel units
     std::optional<Hit> hit;
     std::optional<Hit> phone_hit;  // on the phone's screen instead
+    std::optional<ShopHit> shop;  // a shop's board this hand points at, nearer than any panel
   } hands[2];
   int mouse_hand = 1;  // the hand the cursor follows: the last one to click (the right to begin with)
   Pose head;
@@ -475,6 +488,15 @@ struct App {
       return;
     }
     auto hit = pick_at(local);
+    if (auto s = shop_at(local); s && (!hit || s->t < hit->t)) {  // a shop's board, in front of any panel
+      if (s->row >= 0 && msg == WM_LBUTTONDOWN) {
+        pass->close();
+        shops->open(s->shop, s->row);
+        return;
+      }
+      if (msg == WM_MOUSEMOVE && pass->target() && GetCapture() == nullptr) pass->close();
+      hit.reset();  // the rest of it is like empty space: drag to look, right-click for the menu
+    }
     bool title = false;  // on a window's title bar: the room's, to carry the panel by
     if (on_live_picture(hit)) {
       // On a window's picture: it's the window's mouse.
@@ -561,6 +583,8 @@ struct App {
         scene = Scene{};
         collider = Collider{};
         scene_floor = 1e9f;
+        map_on = false;
+        if (shops) shops->place(false, {}, 0, floor);
         logf("scene none");
       }
       return;
@@ -574,6 +598,8 @@ struct App {
       collider = Collider{};
     }
     scene_floor = floor;
+    map_on = map;
+    if (shops) shops->place(map_on, map_spawn, map_spawn_yaw, floor);
     int missing = renderer.set_scene(&scene, asset_dir);
     logf("scene %s: %zu triangles, %zu batches, %zu lights, %d textures missing (from \"%s\")",
          map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
@@ -609,6 +635,8 @@ struct App {
     if (spawn_at) sx = (*spawn_at)[0], sy = (*spawn_at)[1], sz = (*spawn_at)[2], syaw = (*spawn_at)[3];
     logf("map: desk at %.1f %.1f %.1f facing %.0f", sx, sy, sz, syaw);
     place_map(scene, {sx, sy, sz}, syaw * kPi / 180, floor);
+    map_spawn = {sx, sy, sz};
+    map_spawn_yaw = syaw * kPi / 180;
     // Its signs and screens light it, each in its own colour.
     light_from_signs(scene, [&](const std::string& tex) {
       return tex == "white" ? std::array<float, 3>{1, 1, 1} : renderer.average_colour(asset_dir, tex);
@@ -749,6 +777,15 @@ struct App {
     AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
     AppendMenuW(around, MF_STRING | (room.scene == "none" ? MF_CHECKED : 0), kMenuSceneNone, L"Nothing (the grid)");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)around, L"Surroundings");
+    HMENU shopm = CreatePopupMenu();
+    if (shops) {
+      for (size_t i = 0; i < shops->shops().size() && i < 200; ++i)
+        AppendMenuW(shopm, MF_STRING, kMenuShopHere + UINT(i), (L"Put " + widen(shops->shops()[i].name) + L" here").c_str());
+      if (!shops->shops().empty()) AppendMenuW(shopm, MF_SEPARATOR, 0, nullptr);
+    }
+    AppendMenuW(shopm, MF_STRING, kMenuShopEdit, L"Edit the shop list (shops.json)");
+    AppendMenuW(shopm, MF_STRING, kMenuShopScripts, L"Open the scripts folder");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)shopm, L"Shops");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     HMENU livem = CreatePopupMenu();
     AppendMenuW(livem, MF_STRING | (live_mode == LiveMode::Auto ? MF_CHECKED : 0), kMenuLiveAuto,
@@ -766,6 +803,20 @@ struct App {
     else if (cmd == kMenuLiveOn) set_live_mode(LiveMode::On);
     else if (cmd == kMenuLiveOff) set_live_mode(LiveMode::Off);
     else if (cmd == kMenuDesk) back_to_desk();
+    else if (shops && cmd >= kMenuShopHere && cmd - kMenuShopHere < shops->shops().size()) {
+      // A couple of metres ahead of you, facing you.
+      Vec3 feet = room.camera.pos;
+      feet.y = vr ? rig.pos.y + floor_here() : room.camera.pos.y - eye_height();
+      if (collider.empty() && !vr) feet.y = shops->floor_y();
+      shops->put_here(int(cmd - kMenuShopHere),
+                      place_here(feet, room.camera.yaw, shops->map(), shops->spawn(), shops->spawn_yaw(), shops->floor_y()));
+    } else if (cmd == kMenuShopEdit && shops) {
+      ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + shops->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+    } else if (cmd == kMenuShopScripts && shops) {
+      std::wstring d = shops->path().substr(0, shops->path().find_last_of(L'\\')) + L"\\scripts";
+      CreateDirectoryW(d.c_str(), nullptr);
+      ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
     else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone || cmd == kMenuSceneFlat) {
       room.scene = cmd == kMenuSceneCity ? "city8" : cmd == kMenuSceneFlat ? "apartment" : "none";
       room.camera.pos = {};  // a new place: start at the desk
@@ -914,6 +965,19 @@ struct App {
     desk.pin = [this](const OpenWindow& w) { return pin(w); };
     desk.unpin = [this](int i) { unpin(i); };
     desk.is_live = [this](int i) { return picture_of(room.panels[i]) != nullptr; };
+    shops = std::make_unique<ShopFront>(device.get(), dir);
+    shops->open_windows = [this] { return open_windows(); };
+    shops->pin = [this](const OpenWindow& w) { return headless ? -1 : pin(w); };
+    shops->log = [](const std::string& s) { logf("%s", s.c_str()); };
+    shops->ground = [this](float x, float z, float top, float& y) {
+      return !collider.empty() && collider.ground(x, z, top, 30, y);
+    };
+    shops->wall = [this](Vec3 a, Vec3 b, float& along) {
+      Vec3 facing;
+      return !collider.empty() && collider.wall_on(a, b, along, facing);
+    };
+    shops->refresh(now_ms());
+    shops->place(map_on, map_spawn, map_spawn_yaw, renderer.has_scene() ? scene_floor : floor_here());
     std::string err;
     if (door.open(dir, err)) logf("agents' door open on 127.0.0.1:%d", door.port());
     else logf("agents' door didn't open: %s", err.c_str());
@@ -922,8 +986,10 @@ struct App {
   // Requests from agents, then their cards, notes and lines for this frame.
   void agents_frame() {
     double now = now_ms();
+    if (shops) shops->tick(now);
     door.serve([&](const AgentRequest& req) {
       if (req.method == "GET" && req.path == "/look") return look(req);
+      if (req.method == "GET" && req.path == "/shops" && shops) return AgentReply{200, "application/json", shops->json()};
       AgentReply r = desk.handle(req, now);
       if (r.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
       if (desk.changed) {
@@ -998,6 +1064,11 @@ struct App {
       d.bare = true;
       draws.push_back(d);
     }
+    if (shops) shops->add_draws(draws);
+  }
+  std::optional<ShopHit> shop_at(POINT local) {
+    if (!shops) return std::nullopt;
+    return shops->pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)));
   }
 
   // GET /look?yaw=&pitch=&fov=&w=&h= : a PNG of the room from where you stand (degrees; defaults: where you
@@ -1087,6 +1158,7 @@ struct App {
       h.grabbed = -1;
       touch();
     }
+    h.shop.reset();
     if (!in.tracked) {
       h.hit.reset();
       return;
@@ -1125,6 +1197,17 @@ struct App {
         return;
       }
     }
+    h.shop = shops ? shops->pick(ray) : std::nullopt;
+    if (h.shop && (!h.hit || h.shop->t < h.hit->t)) {  // a shop's board: the trigger opens the line
+      h.hit.reset();
+      shops->hover(h.shop);
+      if (sel_down && h.shop->row >= 0) {
+        shops->open(h.shop->shop, h.shop->row);
+        xr->pulse(i, 0.03f, 0.6f);
+      }
+      return;
+    }
+    h.shop.reset();
     auto grab = [&](int panel) {
       Panel& p = room.panels[panel];
       p.anchor_at(head.position);  // carried, it turns to face you where you stand
@@ -1267,8 +1350,9 @@ struct App {
       b.from = ray.origin;
       auto& hit = hands[i].hit;
       auto& on_phone = hands[i].phone_hit;
-      b.to = ray.origin + ray.dir * (hit ? hit->t : on_phone ? on_phone->t : 2.0f);
-      if (!hit && !on_phone) b.rgba[3] = 0.35f;
+      auto& shop = hands[i].shop;
+      b.to = ray.origin + ray.dir * (hit ? hit->t : on_phone ? on_phone->t : shop ? shop->t : 2.0f);
+      if (!hit && !on_phone && !shop) b.rgba[3] = 0.35f;
       beams.push_back(b);
       if (on_phone) dots.push_back({b.to - phone.screen().forward() * 0.002f, phone.screen().yaw});
       if (hit && !hit->handle) {
@@ -1427,7 +1511,13 @@ struct App {
     bool on_phone = false;
     if (visible && drag == Drag::None && cursor_in_room(local)) {
       on_phone = phone_pick(renderer.ray_through(view_cam(), float(local.x), float(local.y))).has_value();
-      if (!on_phone) hover = pick_at(local);
+      if (!on_phone) {
+        hover = pick_at(local);
+        if (auto s = shop_at(mouselook ? middle() : local); s && (!hover || s->t < hover->t)) {
+          hover.reset();
+          if (shops) shops->hover(s);
+        }
+      }
     }
     if (!on_live_picture(hover) && !on_phone && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       pass->close();  // the pointer has left the picture: the room takes the mouse back
