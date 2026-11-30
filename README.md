@@ -87,6 +87,18 @@ Scripts open in a console that stays up (`"keep_open": false` closes it); `"admi
 administrator rights; `"pin": false` leaves the window where Windows puts it. Agents can read the list
 (`GET /shops`) but can't open anything from it.
 
+**Boards: the bank and the task board.** Two big signs stand in the neon hall by the desk: the bank on the glass
+shop's front (balances, this month in and out, recurring payments, from Era Context) and the task board on its side
+along the street (the work under way, and the agents in the room now). Each shows how old its data is and turns
+amber when it hasn't been refreshed in a while.
+
+Their data is files on Milk's PC, never in git: `%APPDATA%\FullImmersion\boards` and the repo's `local\boards`
+(ignored). A scheduled Claude task with her Era Context connector writes Era's own answers there every 3 hours
+(`era\accounts.json`, `era\recurring.json`, `era\cashflow.json`) and `tasks.json`; the app reads the folders every
+few seconds and makes the boards itself (`src/core/boards.h`). The app holds no keys and calls nothing outside the
+PC. `places.json` there moves a board (`{"bank": {"x", "y", "z", "yaw", "width"}}`, metres round the desk). Agents
+can put up boards of their own through the door: `POST /board`, `POST /unboard`, `GET /boards`.
+
 **S0, the spikes** (done). Three small programs that proved the hard parts on Milk's PC (Windows 11, RTX 3060,
 Bigscreen Beyond on SteamVR) before the real app is built:
 
