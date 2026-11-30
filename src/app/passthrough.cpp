@@ -31,7 +31,29 @@ bool Passthrough::line_up(HWND target, float u, float v, bool hole) {
     SetWindowRgn(room_, all, FALSE);  // the system owns `all` from here
     hole_ = local;
   }
+  bring_under(target, c);
   return true;
+}
+
+// The hole must show `target` and no other. A slide to the top is asked for asynchronously, and Windows won't
+// always raise a window of a program that isn't in front over the one that is; then the click would land on
+// whatever was in front. Checked at the point itself, and raised for real (the topmost flip is allowed where a
+// plain raise isn't) if something else is there.
+void Passthrough::bring_under(HWND target, POINT at) {
+  auto under = [&] {
+    HWND w = WindowFromPoint(at);
+    return w ? GetAncestor(w, GA_ROOT) : nullptr;
+  };
+  HWND w = under();
+  if (w == target || w == room_) return;
+  if (IsHungAppWindow(target)) return;  // never wait on a window that has stopped answering
+  UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+  SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, flags);
+  if (under() == target) return;
+  SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, flags);
+  SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+  // The room is topmost too; the flip can put the window above it, so the room goes back on top.
+  SetWindowPos(room_, HWND_TOPMOST, 0, 0, 0, 0, flags);
 }
 
 void Passthrough::close_hole() {

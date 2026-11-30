@@ -392,7 +392,8 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   ctx_->Draw(3, 0);
 
   if (has_scene()) draw_scene(v.pos);
-  if (body_shown_ && body_ready_) draw_body();
+  for (int i = 0; i < kBodies; ++i)
+    if (bodies_[i].shown && bodies_[i].ready) draw_body(i);
   ctx_->OMSetDepthStencilState(ds_test_.get(), 0);  // beams and panels: hidden behind walls, never hiding them
 
   auto put = [&](const ItemCB& ic) {
@@ -679,40 +680,42 @@ std::array<float, 3> Renderer::average_colour(const std::wstring& asset_dir, con
   return it == averages_.end() ? std::array<float, 3>{0.5f, 0.5f, 0.5f} : it->second;
 }
 
-void Renderer::set_body(const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
+void Renderer::set_body(int slot, const std::vector<uint32_t>* indices, const std::vector<std::array<float, 4>>& colours,
                         const std::vector<std::pair<uint32_t, uint32_t>>& ranges, size_t vertices) {
-  body_vb_ = nullptr, body_ib_ = nullptr;
-  body_ready_ = false;
-  body_colours_ = colours;
-  body_ranges_ = ranges;
+  BodyDraw& d = bodies_[slot];
+  d = BodyDraw{};
+  d.colours = colours;
+  d.ranges = ranges;
   if (!indices || indices->empty() || !vertices) return;
   D3D11_BUFFER_DESC bd{};
   bd.Usage = D3D11_USAGE_IMMUTABLE;
   bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
   bd.ByteWidth = UINT(indices->size() * 4);
   D3D11_SUBRESOURCE_DATA sd{indices->data()};
-  winrt::check_hresult(device_->CreateBuffer(&bd, &sd, body_ib_.put()));
+  winrt::check_hresult(device_->CreateBuffer(&bd, &sd, d.ib.put()));
   bd.Usage = D3D11_USAGE_DYNAMIC;
   bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
   bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
   bd.ByteWidth = UINT(vertices * sizeof(SceneVertex));
-  winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, body_vb_.put()));
+  winrt::check_hresult(device_->CreateBuffer(&bd, nullptr, d.vb.put()));
 }
 
-void Renderer::update_body(const std::vector<SceneVertex>& v) {
-  if (!body_vb_ || v.empty()) return;
+void Renderer::update_body(int slot, const std::vector<SceneVertex>& v) {
+  BodyDraw& d = bodies_[slot];
+  if (!d.vb || v.empty()) return;
   D3D11_MAPPED_SUBRESOURCE m;
-  if (FAILED(ctx_->Map(body_vb_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+  if (FAILED(ctx_->Map(d.vb.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
   memcpy(m.pData, v.data(), v.size() * sizeof(SceneVertex));
-  ctx_->Unmap(body_vb_.get(), 0);
-  body_ready_ = true;
+  ctx_->Unmap(d.vb.get(), 0);
+  d.ready = true;
 }
 
-void Renderer::draw_body() {
+void Renderer::draw_body(int slot) {
+  BodyDraw& d = bodies_[slot];
   UINT stride = sizeof(SceneVertex), offset = 0;
-  ID3D11Buffer* vb = body_vb_.get();
+  ID3D11Buffer* vb = d.vb.get();
   ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
-  ctx_->IASetIndexBuffer(body_ib_.get(), DXGI_FORMAT_R32_UINT, 0);
+  ctx_->IASetIndexBuffer(d.ib.get(), DXGI_FORMAT_R32_UINT, 0);
   ctx_->IASetInputLayout(scene_layout_.get());
   ctx_->VSSetShader(vs_scene_.get(), nullptr, 0);
   ctx_->PSSetShader(ps_scene_.get(), nullptr, 0);
@@ -728,15 +731,15 @@ void Renderer::draw_body() {
   bool miss = false;
   ID3D11ShaderResourceView* white = texture(L"", "white", miss);
   ctx_->PSSetShaderResources(1, 1, &white);
-  for (size_t i = 0; i < body_ranges_.size(); ++i) {
+  for (size_t i = 0; i < d.ranges.size(); ++i) {
     float* t = &cb[20 + 64];
-    const auto& c = body_colours_[i];
+    const auto& c = d.colours[i];
     t[0] = c[0], t[1] = c[1], t[2] = c[2], t[3] = 1, t[4] = 0, t[5] = t[6] = t[7] = 0;
     D3D11_MAPPED_SUBRESOURCE m;
     ctx_->Map(cb_scene_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
     memcpy(m.pData, cb, sizeof cb);
     ctx_->Unmap(cb_scene_.get(), 0);
-    ctx_->DrawIndexed(body_ranges_[i].second, body_ranges_[i].first, 0);
+    ctx_->DrawIndexed(d.ranges[i].second, d.ranges[i].first, 0);
   }
   ID3D11ShaderResourceView* none = nullptr;
   ctx_->PSSetShaderResources(1, 1, &none);

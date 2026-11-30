@@ -1182,7 +1182,7 @@ struct App {
       colours.push_back({b.rgba[0], b.rgba[1], b.rgba[2], b.rgba[3]});
       ranges.push_back({b.first, b.count});
     }
-    renderer.set_body(&m.indices, colours, ranges, m.vertices.size());
+    renderer.set_body(0, &m.indices, colours, ranges, m.vertices.size());
     logf("body: %zu joints, %zu vertices, %zu triangles", m.joints.size(), m.vertices.size(), m.indices.size() / 3);
     body.set_model(std::move(m));
     const char* kinds[7] = {"concrete", "metal", "wood", "glass", "soft", "soft", "stone"};
@@ -1211,8 +1211,8 @@ struct App {
     p.dt = dt;
     p.first_person = first_person;
     int steps = body.update(p);
-    renderer.update_body(body.vertices());
-    renderer.show_body(true);
+    renderer.update_body(0, body.vertices());
+    renderer.show_body(0, true);
     if (steps > 0 && !headless) {
       StepKind k = collider.empty() ? StepKind::Concrete : collider.floor_kind(feet.x, feet.z, feet.y + 0.5f, 1.5f);
       auto& set = steps_of[int(k)].empty() ? steps_of[0] : steps_of[int(k)];

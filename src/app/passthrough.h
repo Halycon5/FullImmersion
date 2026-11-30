@@ -35,6 +35,7 @@ class Passthrough {
   void send_wheel(int delta, bool horizontal);
 
  private:
+  void bring_under(HWND target, POINT at);
   HWND room_;
   HWND target_ = nullptr;
   POINT hole_{-1, -1};
