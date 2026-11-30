@@ -134,8 +134,9 @@ static void test_wall() {
   if (spot) {
     CHECK(near(std::fabs(spot->centre.x), 5.88f, 0.01f));  // a side wall (the panels are ahead), square on
     CHECK(near(spot->out.x, spot->centre.x > 0 ? -1.f : 1.f) && spot->width >= 2.4f && spot->width <= 4.8f);
-    Panel frame, screen;
-    tv_panels(*spot, 9.0f / 16, frame, screen);
+    Panel frame, screen, stand;
+    tv_panels(*spot, 9.0f / 16, frame, screen, stand);
+    CHECK(stand.width == 0);  // on a wall
     CHECK(near(length(screen.centre() - spot->centre), 0, 1e-3f));
     CHECK(dot(screen.forward(), spot->out) < -0.99f);  // its picture faces out, towards you
     CHECK(frame.width > screen.width && length(frame.centre() - spot->centre) > 0.01f);
@@ -173,15 +174,22 @@ static void test_wall() {
   auto st = find_wall_for_tv(co, {0, 0, 0});
   CHECK(st && length(st->centre) < 6 && near(st->centre.y, -0.6f + 2.4f * 9 / 32, 0.01f));
   CHECK(st && dot(st->out, normalize(Vec3{-st->centre.x, 0, -st->centre.z})) > 0.99f);  // facing you
+  if (st) {
+    Panel frame, screen, stand;
+    tv_panels(*st, 9.0f / 16, frame, screen, stand);
+    float foot = stand.centre().y - stand.panel_height() / 2;
+    CHECK(stand.width > 0 && near(foot, -1.6f, 0.01f));  // down to the floor
+  }
   // Too near a corner for a 2.4 m screen.
   CHECK(!wall_on_ray(c, {{0, 0, 0}, normalize({5.5f, 0, -6})}));
 }
 
 static void test_text() {
   float desk[4] = {-137.5f, -49.7f, -251.0f, 60};
-  TvSpot s{{3, 0.2f, -4}, {0, 0, 1}, 2.4f};
+  TvSpot s{{3, 0.2f, -4}, {0, 0, 1}, 2.4f, 1.0f};
   auto back = tv_spot_from_text(tv_spot_text(desk, s), desk);
   CHECK(back && near(back->centre.x, 3) && near(back->centre.z, -4) && near(back->out.z, 1) && near(back->width, 2.4f));
+  CHECK(back && near(back->stand, 1));
   float other[4] = {0, 0, 0, 0};
   CHECK(!tv_spot_from_text(tv_spot_text(desk, s), other));  // hung for another desk
   CHECK(!tv_spot_from_text("nonsense", desk));

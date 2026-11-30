@@ -43,7 +43,7 @@ class Tv {
   Collider walls_;  // the scene's solid walls
   std::optional<TvSpot> spot_;
   float desk_[4] = {};
-  Panel frame_, screen_;
+  Panel frame_, screen_, stand_;
 
   std::unique_ptr<WindowCapture> cap_;
   std::string app_, title_;

@@ -303,12 +303,12 @@ std::optional<TvSpot> wall_on_ray(const Collider& c, const Ray& r, float width, 
       if (c.wall_on(a, b, al, nn) || c.wall_on(centre + out * 0.3f + Vec3{0, y * h, 0}, centre - out * 0.3f + Vec3{0, y * h, 0}, al, nn))
         return std::nullopt;
     }
-    return TvSpot{centre, out, width};
+    return TvSpot{centre, out, width, 1.0f};
   }
   return std::nullopt;
 }
 
-void tv_panels(const TvSpot& s, float aspect, Panel& frame, Panel& screen) {
+void tv_panels(const TvSpot& s, float aspect, Panel& frame, Panel& screen, Panel& stand) {
   screen = Panel{};
   screen.exe = "tv";
   screen.distance = 1.0f;
@@ -322,12 +322,21 @@ void tv_panels(const TvSpot& s, float aspect, Panel& frame, Panel& screen) {
   frame.width = s.width + 2 * kBezel;
   frame.aspect = (s.width * aspect + 2 * kBezel) / frame.width;
   frame.set_pose(s.centre - s.out * (kOffWall / 2), s.out);
+  stand = frame;
+  stand.exe = "tv stand";
+  stand.width = 0;
+  if (s.stand > 0) {  // a post from the floor up behind the screen, as tall as the 16:9 TV's bottom is high
+    float bottom = screen.panel_height() / 2;
+    stand.width = 0.1f;
+    stand.aspect = (s.stand + bottom) / stand.width;
+    stand.set_pose(s.centre - s.out * kOffWall + Vec3{0, -(s.stand + bottom) / 2, 0}, s.out);
+  }
 }
 
 std::string tv_spot_text(const float desk[4], const TvSpot& s) {
   char buf[256];
-  std::snprintf(buf, sizeof buf, "desk %.3f %.3f %.3f %.3f\ntv %.4f %.4f %.4f %.4f %.4f %.3f\n", desk[0], desk[1],
-                desk[2], desk[3], s.centre.x, s.centre.y, s.centre.z, s.out.x, s.out.z, s.width);
+  std::snprintf(buf, sizeof buf, "desk %.3f %.3f %.3f %.3f\ntv %.4f %.4f %.4f %.4f %.4f %.3f %.3f\n", desk[0],
+                desk[1], desk[2], desk[3], s.centre.x, s.centre.y, s.centre.z, s.out.x, s.out.z, s.width, s.stand);
   return buf;
 }
 
@@ -341,6 +350,7 @@ std::optional<TvSpot> tv_spot_from_text(const std::string& text, const float des
     if (std::fabs(d[i] - desk[i]) > 0.01f) return std::nullopt;  // hung for another desk
   if (!(in >> word) || word != "tv" || !(in >> s.centre.x >> s.centre.y >> s.centre.z >> s.out.x >> s.out.z >> s.width))
     return std::nullopt;
+  if (!(in >> s.stand)) s.stand = 0;
   s.out.y = 0;
   if (length(s.out) < 0.5f || s.width < 0.2f || s.width > 20) return std::nullopt;
   s.out = normalize(s.out);

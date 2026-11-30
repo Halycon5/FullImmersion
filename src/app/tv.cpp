@@ -32,8 +32,9 @@ void Tv::place(const Scene& scene, const float desk[4]) {
     spot_ = find_wall_for_tv(c, {0, 0, 0});
     if (spot_) {
       char buf[160];
-      snprintf(buf, sizeof buf, "TV: on the wall at %.1f %.1f %.1f, facing %.2f %.2f", spot_->centre.x, spot_->centre.y,
-               spot_->centre.z, spot_->out.x, spot_->out.z);
+      snprintf(buf, sizeof buf, "TV: %s at %.1f %.1f %.1f, facing %.2f %.2f, %.1f m wide",
+               spot_->stand > 0 ? "on a stand" : "on a wall", spot_->centre.x, spot_->centre.y, spot_->centre.z,
+               spot_->out.x, spot_->out.z, spot_->width);
       log_(buf);
     } else {
       log_("TV: no wall near the desk fits it; right-click a wall and choose \"Put the TV here\"");
@@ -144,7 +145,7 @@ void Tv::update(HWND own) {
   aspect = std::clamp(aspect, 0.2f, 2.5f);
   TvSpot s = *spot_;
   if (aspect > 9.0f / 16) s.width = spot_->width * (9.0f / 16) / aspect;  // a tall picture: as high, narrower
-  tv_panels(s, aspect, frame_, screen_);
+  tv_panels(s, aspect, frame_, screen_, stand_);
 }
 
 void Tv::read_motion() {
@@ -187,6 +188,12 @@ void Tv::read_motion() {
 
 void Tv::add_draws(std::vector<PanelDraw>& draws) const {
   if (!spot_) return;
+  if (stand_.width > 0) {
+    PanelDraw st;
+    st.panel = &stand_;
+    st.bare = true;
+    draws.push_back(st);
+  }
   PanelDraw f;
   f.panel = &frame_;
   f.bare = true;

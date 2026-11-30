@@ -67,6 +67,7 @@ struct TvSpot {
   Vec3 centre;
   Vec3 out{0, 0, 1};
   float width = 2.4f;
+  float stand = 0;  // on the floor: how far its stand reaches down from the bottom of the screen; 0 on a wall
 };
 // The walls a TV can hang on: the scene's opaque ones (no glass, signs or screens of its own).
 Collider solid_walls(const Scene& s);
@@ -78,9 +79,9 @@ std::optional<TvSpot> find_wall_for_tv(const Collider& c, Vec3 eye, float width 
 // meets first, for a TV on a stand facing back along the ray, if nothing's in its way.
 std::optional<TvSpot> wall_on_ray(const Collider& c, const Ray& r, float width = 2.4f, float reach = 30.0f);
 
-// The TV's panels from its spot: the frame (a little bigger, a little behind) and the screen, `aspect` its
-// picture's height / width.
-void tv_panels(const TvSpot& s, float aspect, Panel& frame, Panel& screen);
+// The TV's panels from its spot: the frame (a little bigger, a little behind), the screen (`aspect` its
+// picture's height / width) and, standing on the floor, its stand (width 0 on a wall).
+void tv_panels(const TvSpot& s, float aspect, Panel& frame, Panel& screen, Panel& stand);
 
 // tv.txt in the data folder: the desk's spot in the map ("x y z yaw") and the TV's, so a TV hung for one desk
 // isn't hung in the air for another.
