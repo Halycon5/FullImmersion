@@ -52,7 +52,9 @@
 #include "app/things_app.h"
 #include <commdlg.h>
 #include "app/tv.h"
+#include "app/web_views.h"
 #include "app/xr.h"
+#include "core/artifacts.h"
 #include "core/map.h"
 #include "core/body.h"
 #include "core/phone.h"
@@ -88,6 +90,19 @@ constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3,
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
+constexpr UINT kMenuWebReload = 30, kMenuWebBack = 31, kMenuWebCopy = 32, kMenuWebBrowser = 33, kMenuWebSize = 40;
+constexpr UINT kMenuWebRecent = 2900, kMenuWebGallery = 2980, kMenuWebClip = 2981;  // + the recent link
+// A web page's window, in physical pixels: wide enough for claude.ai's full layout.
+constexpr int kWebW = 1280, kWebH = 860;
+struct PageSize {
+  int w, h;
+  const wchar_t* label;
+};
+constexpr PageSize kPageSizes[] = {{1024, 768, L"Small page (1024 x 768)"},
+                                   {1280, 860, L"Usual page (1280 x 860)"},
+                                   {1600, 1000, L"Big page (1600 x 1000)"},
+                                   {1920, 1080, L"Full HD page (1920 x 1080)"},
+                                   {900, 1400, L"Tall page (900 x 1400)"}};
 constexpr UINT kMenuShopEdit = 1990, kMenuShopScripts = 1991, kMenuShopHere = 2000;  // + the shop
 constexpr UINT kMenuThingAdd = 2500, kMenuThingEdit = 2501, kMenuThingOpen = 2510, kMenuThingFace = 2511,
                kMenuThingBigger = 2512, kMenuThingSmaller = 2513, kMenuThingRemove = 2514;
@@ -264,6 +279,12 @@ struct App {
   std::vector<Beam> agent_beams;
   Npcs npcs;  // Claude's tasks as people in the city (src/app/npcs.h)
 
+  // --- web pages: Claude's artifacts on panels (src/app/web_views.h, src/core/artifacts.h) ---
+  WebViews web;
+  bool web_tried = false;  // Edge is started the first time a page is wanted, once
+  double web_retry_at = 0;
+  RecentLinks recent;      // artifacts.json beside the layout
+
   // --- shops ---
   std::unique_ptr<ShopFront> shops;
   std::unique_ptr<ThingFront> things;  // programs and scripts as cases in the world
@@ -437,7 +458,7 @@ struct App {
   std::vector<OpenWindow> open_windows() {
     std::vector<OpenWindow> out;
     for (auto& w : list_windows())
-      if (w.hwnd != hwnd) out.push_back({(uint64_t)(uintptr_t)w.hwnd, narrow(w.exe), narrow(w.title)});
+      if (w.hwnd != hwnd && !web.owns(w.hwnd)) out.push_back({(uint64_t)(uintptr_t)w.hwnd, narrow(w.exe), narrow(w.title)});
     return out;
   }
 
@@ -469,6 +490,7 @@ struct App {
   void unpin(int i) {
     if (i < 0 || i >= (int)room.panels.size()) return;
     captures.erase(room.panels[i].window);
+    if (!room.panels[i].url.empty()) web.close(win_of(room.panels[i]));  // our own page: closed with its panel
     logf("unpinned %s", room.panels[i].exe.c_str());
     room.panels.erase(room.panels.begin() + i);
     for (auto& a : desk.agents) {
@@ -487,7 +509,7 @@ struct App {
   void update_windows() {
     fresh.clear();
     for (auto& p : room.panels) {
-      if (!p.window) continue;
+      if (!p.window || (headless && p.url.empty())) continue;  // headless: our own web pages only, none of yours
       HWND w = win_of(p);
       if (!IsWindow(w)) {
         logf("window gone: %s", p.exe.c_str());
@@ -516,7 +538,7 @@ struct App {
         }
       }
     }
-    if (now_ms() - last_reattach > 2000) {
+    if (!headless && now_ms() - last_reattach > 2000) {
       last_reattach = now_ms();
       bool missing = std::any_of(room.panels.begin(), room.panels.end(), [](auto& p) { return p.window == 0; });
       if (missing && reattach(room.panels, open_windows()) > 0) logf("found windows again");
@@ -527,6 +549,138 @@ struct App {
     auto it = captures.find(p.window);
     if (!p.window || it == captures.end() || !it->second->texture()) return nullptr;
     return it->second->srv(true);
+  }
+
+  // --- web pages ---
+  bool web_ready() {
+    if (!web_tried) {
+      web_tried = true;
+      web.start(data_dir() + L"\\web", [](const std::string& line) { logf("%s", line.c_str()); });
+    }
+    return web.started();
+  }
+  void load_recent() {
+    std::ifstream f(data_dir() + L"\\artifacts.json", std::ios::binary);
+    if (!f) return;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    recent.from_json(ss.str());
+  }
+  void save_recent() {
+    if (headless) return;
+    std::wstring path = data_dir() + L"\\artifacts.json", tmp = path + L".tmp";
+    {
+      std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+      f << recent.to_json();
+    }
+    MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+  }
+  static int page_height(const Panel& p) { return std::clamp(int(kWebW * p.aspect + 0.5f), 400, 2400); }
+
+  // A page on a new panel: in front of you, or (opened from another page) just to the right of that one.
+  int open_web(const std::string& url, const std::string& title, int beside = -1) {
+    if (!is_web_url(url) || !web_ready()) return -1;
+    HWND w = web.open(url, kWebW, kWebH);
+    if (!w) {
+      logf("web: couldn't open a window for %s", url.c_str());
+      return -1;
+    }
+    Panel p;
+    p.window = (uint64_t)(uintptr_t)w;
+    p.exe = kWebExe;
+    p.url = url;
+    p.title = title.empty() ? label_of({url, ""}) : title;
+    p.aspect = float(kWebH) / float(kWebW);
+    p.width = 1.15f;
+    if (beside >= 0 && beside < (int)room.panels.size()) {
+      const Panel& q = room.panels[beside];
+      p.anchor = q.anchor, p.distance = q.distance, p.height = q.height, p.pitch = q.pitch;
+      p.yaw = q.yaw + (q.width / 2 + p.width / 2 + 0.03f) / std::max(0.4f, q.distance);
+    } else {
+      room.place_new(p);
+    }
+    room.panels.push_back(p);
+    recent.add(url, title);
+    save_recent();
+    logf("web: opened %s", url.c_str());
+    touch();
+    return int(room.panels.size()) - 1;
+  }
+
+  // What the pages did (titles, links followed, new windows asked for), and pages whose window isn't there yet
+  // (a layout just loaded, or Edge closed one) opened again.
+  void web_frame() {
+    for (auto& e : web.take_events()) {
+      uint64_t id = (uint64_t)(uintptr_t)e.window;
+      int i = -1;
+      for (int k = 0; k < (int)room.panels.size(); ++k)
+        if (id && room.panels[k].window == id) i = k;
+      switch (e.kind) {
+        case WebViews::Event::Kind::Title:
+          if (i >= 0 && !e.text.empty() && room.panels[i].title != e.text) {
+            room.panels[i].title = e.text;
+            recent.retitle(room.panels[i].url, e.text);
+            save_recent();
+            touch();
+          }
+          break;
+        case WebViews::Event::Kind::Url:
+          if (i >= 0 && is_web_url(e.text) && room.panels[i].url != e.text) {
+            room.panels[i].url = e.text;
+            touch();
+          }
+          break;
+        case WebViews::Event::Kind::NewWindow:
+          if (i >= 0) open_web(e.text, "", i);
+          break;
+        case WebViews::Event::Kind::Closed:
+          if (i >= 0) {
+            captures.erase(id);
+            room.panels[i].window = 0;
+            web_retry_at = now_ms() + 3000;
+          }
+          break;
+        case WebViews::Event::Kind::Failed: logf("web: %s", e.text.c_str()); break;
+      }
+    }
+    if (now_ms() < web_retry_at) return;
+    for (auto& p : room.panels) {
+      if (p.url.empty() || (p.window && web.owns(win_of(p)))) continue;
+      if (web_tried && !web.started()) return;  // Edge isn't there: the panels stay closed
+      if (!web_ready()) return;
+      captures.erase(p.window);
+      HWND w = web.open(p.url, kWebW, page_height(p));
+      if (!w) {
+        web_retry_at = now_ms() + 10000;
+        return;
+      }
+      p.window = (uint64_t)(uintptr_t)w;
+      logf("web: opened %s again", p.url.c_str());
+    }
+  }
+
+  std::string clipboard_text() {
+    std::string out;
+    if (!OpenClipboard(hwnd)) return out;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+      if (auto* t = static_cast<const wchar_t*>(GlobalLock(h))) {
+        out = narrow(std::wstring_view(t, wcsnlen(t, 8192)));
+        GlobalUnlock(h);
+      }
+    }
+    CloseClipboard();
+    return out;
+  }
+  void copy_text(const std::string& text) {
+    std::wstring w = widen(text);
+    if (!OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t))) {
+      memcpy(GlobalLock(g), w.c_str(), (w.size() + 1) * sizeof(wchar_t));
+      GlobalUnlock(g);
+      if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+    }
+    CloseClipboard();
   }
 
   // --- pointing ---
@@ -1059,6 +1213,20 @@ struct App {
     if (!n) AppendMenuW(pinm, MF_STRING | MF_GRAYED, 0, L"(every window is pinned)");
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_POPUP, (UINT_PTR)pinm, L"Pin a window");
+    // Claude's artifacts (any web page): the gallery, a link you copied, or one you opened lately.
+    std::string copied = link_in(clipboard_text());
+    HMENU webm = CreatePopupMenu();
+    AppendMenuW(webm, MF_STRING, kMenuWebGallery, L"My artifacts (the claude.ai gallery)");
+    if (!copied.empty())
+      AppendMenuW(webm, MF_STRING, kMenuWebClip, (L"Open the link I copied: " + widen(label_of({copied, ""}, 50))).c_str());
+    else
+      AppendMenuW(webm, MF_STRING | MF_GRAYED, 0, L"Open the link I copied (copy an artifact's link first)");
+    if (!recent.items.empty()) {
+      AppendMenuW(webm, MF_SEPARATOR, 0, nullptr);
+      for (size_t k = 0; k < recent.items.size(); ++k)
+        AppendMenuW(webm, MF_STRING, kMenuWebRecent + UINT(k), widen(label_of(recent.items[k])).c_str());
+    }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)webm, L"Claude artifacts");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuDesk, L"Back to my desk");
     AppendMenuW(m, MF_STRING, kMenuCustomise, L"Customise my look...");
@@ -1112,6 +1280,12 @@ struct App {
     DestroyMenu(m);
     if (cmd >= kMenuPinBase && cmd - kMenuPinBase < wins.size()) pin(wins[cmd - kMenuPinBase]);
     else if (cmd == kMenuHide) toggle();
+    else if (cmd == kMenuWebGallery) open_web(kArtifactGallery, "Claude artifacts");
+    else if (cmd == kMenuWebClip && !copied.empty()) open_web(copied, "");
+    else if (cmd >= kMenuWebRecent && cmd - kMenuWebRecent < recent.items.size()) {
+      Link l = recent.items[cmd - kMenuWebRecent];
+      open_web(l.url, l.title);
+    }
     else if (cmd == kMenuLiveAuto) set_live_mode(LiveMode::Auto);
     else if (cmd == kMenuLiveOn) set_live_mode(LiveMode::On);
     else if (cmd == kMenuLiveOff) set_live_mode(LiveMode::Off);
@@ -1359,8 +1533,20 @@ struct App {
     AppendMenuW(m, MF_STRING, kMenuCloser, L"Closer\tShift+scroll");
     AppendMenuW(m, MF_STRING, kMenuFarther, L"Farther");
     AppendMenuW(m, MF_STRING, kMenuNative, L"Window's own size (1:1 at this distance)");
+    bool page = !p.url.empty();
+    if (page) {  // a web page of our own: what a browser's buttons would do
+      AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+      AppendMenuW(m, MF_STRING, kMenuWebReload, L"Reload\tF5");
+      AppendMenuW(m, MF_STRING, kMenuWebBack, L"Back\tAlt+Left");
+      HMENU sizes = CreatePopupMenu();
+      for (UINT k = 0; k < std::size(kPageSizes); ++k)
+        AppendMenuW(sizes, MF_STRING, kMenuWebSize + k, kPageSizes[k].label);
+      AppendMenuW(m, MF_POPUP, (UINT_PTR)sizes, L"Page size");
+      AppendMenuW(m, MF_STRING, kMenuWebCopy, L"Copy its link");
+      AppendMenuW(m, MF_STRING, kMenuWebBrowser, L"Open it in my browser");
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, kMenuUnpin, L"Unpin");
+    AppendMenuW(m, MF_STRING, kMenuUnpin, page ? L"Close" : L"Unpin");
     UINT cmd = track(m);
     DestroyMenu(m);
     if (i >= (int)room.panels.size()) return;
@@ -1379,7 +1565,19 @@ struct App {
         break;
       }
       case kMenuUnpin: unpin(i); return;
-      default: return;
+      case kMenuWebReload: web.reload(win_of(q)); return;
+      case kMenuWebBack: web.back(win_of(q)); return;
+      case kMenuWebCopy: copy_text(q.url); return;
+      case kMenuWebBrowser:
+        if (is_web_url(q.url)) ShellExecuteW(nullptr, L"open", widen(q.url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+      default:
+        if (cmd >= kMenuWebSize && cmd - kMenuWebSize < std::size(kPageSizes)) {
+          const PageSize& z = kPageSizes[cmd - kMenuWebSize];
+          web.resize(win_of(q), z.w, z.h);  // the panel takes the new shape from its picture, keeping its width
+          return;
+        }
+        return;
     }
     touch();
   }
@@ -1530,6 +1728,11 @@ struct App {
       if (req.method == "GET" && req.path == "/shops" && shops) return AgentReply{200, "application/json", shops->json()};
       if (req.method == "GET" && req.path == "/things" && things) return AgentReply{200, "application/json", things->json()};
       if (auto r = boards.handle(req)) return *r;
+      if (AgentReply ar; artifact_request(req, room, [&](const Link& l) { return open_web(l.url, l.title); }, ar)) {
+        logf("agent %s: %s %s -> %d", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str(), ar.status);
+        if (ar.status == 200) touch();
+        return ar;
+      }
       if (AgentReply nr; npcs.handle(req, now, milk_feet(), nr)) {
         if (nr.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
         return nr;
@@ -2039,6 +2242,7 @@ struct App {
       running = false;
       return;
     }
+    web_frame();
     update_windows();
     agents_frame();
     live_frame();
@@ -2181,6 +2385,8 @@ struct App {
     if (vr) return vr_frame();
     if (headless) {  // only agents' requests and their pictures
       move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, 1 / 60.f, !third_person, room.camera.pos);
+      web_frame();
+      update_windows();
       agents_frame();
       if (now_ms() > quit_at) running = false;
       Sleep(15);
@@ -2242,6 +2448,7 @@ struct App {
     }
     fall_frame(dt);
     mouselook_frame();
+    web_frame();
     update_windows();
     agents_frame();
     live_frame();
@@ -2863,6 +3070,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.pass = std::make_unique<Passthrough>(app.hwnd);
   app.tv = std::make_unique<Tv>(app.device.get(), data_dir() + L"\\tv.txt", [](const std::string& s) { logf("%s", s.c_str()); });
   app.load();
+  app.load_recent();
   app.asset_dir = find_assets();
   if (app.asset_dir.empty()) logf("no assets\\city8 folder found by the exe: the scene's textures are grey");
   app.apply_scene(app.floor_here());
