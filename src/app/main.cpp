@@ -1194,7 +1194,8 @@ struct App {
     c.fov_y = std::clamp(float(q("fov", 70) * kPi / 180), 0.2f, 2.6f);
     View v = View::of_camera(c, float(w) / float(h));
     if (mind.on()) {  // the mind space as you see it (yaw, pitch and fov still apply)
-      Camera mc = mind.camera();
+      Camera mc = mind.camera();  // x, z and height (metres) move it over the board
+      mc.pos = {float(q("x", mc.pos.x)), float(std::clamp(q("height", mc.pos.y), 1.5, 800.0)), float(q("z", mc.pos.z))};
       mc.yaw = float(q("yaw", mc.yaw * 180 / kPi) * kPi / 180);
       mc.pitch = std::clamp(float(q("pitch", mc.pitch * 180 / kPi) * kPi / 180), -1.56f, 1.5f);
       mc.fov_y = std::clamp(float(q("fov", mc.fov_y * 180 / kPi) * kPi / 180), 0.2f, 2.6f);

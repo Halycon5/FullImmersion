@@ -103,10 +103,10 @@ void link_rgb(LinkKind k, float rgb[3]) {
 }
 float star_radius(StarKind k) {
   switch (k) {
-    case StarKind::Project: return 1.0f;
-    case StarKind::Goal: return 1.35f;
-    case StarKind::Idea: return 0.42f;
-    default: return 0.55f;
+    case StarKind::Project: return 2.0f;
+    case StarKind::Goal: return 2.6f;
+    case StarKind::Idea: return 0.9f;
+    default: return 1.15f;
   }
 }
 
@@ -253,14 +253,14 @@ void MindMap::bounds(float& cx, float& cz, float& half) const {
   float lx = 1e30f, hx = -1e30f, lz = 1e30f, hz = -1e30f;
   for (auto& s : stars) lx = std::min(lx, s.x), hx = std::max(hx, s.x), lz = std::min(lz, s.z), hz = std::max(hz, s.z);
   cx = (lx + hx) / 2, cz = (lz + hz) / 2;
-  half = std::max(8.0f, std::max(hx - lx, hz - lz) / 2 + 4);
+  half = std::max(12.0f, std::max(hx - lx, hz - lz) / 2 + 8);
 }
 
 int MindMap::place_unplaced() {
   auto clear_at = [&](float x, float z, float r, size_t self) {
     for (size_t j = 0; j < stars.size(); ++j) {
       if (j == self || !stars[j].placed) continue;
-      float need = r + star_radius(stars[j].kind) + 3.2f;  // room for both labels
+      float need = r + star_radius(stars[j].kind) + 6.5f;  // room for both labels
       float dx = stars[j].x - x, dz = stars[j].z - z;
       if (dx * dx + dz * dz < need * need) return false;
     }
@@ -287,11 +287,11 @@ int MindMap::place_unplaced() {
       // Facing away from the middle of the board first, so families spread outwards.
       float away = std::atan2(p.x, -p.z);
       if (std::fabs(p.x) + std::fabs(p.z) < 0.01f) away = 0;
-      float r = star_radius(s.kind), d0 = star_radius(p.kind) + r + 4.5f;
+      float r = star_radius(s.kind), d0 = star_radius(p.kind) + r + 8.0f;
       bool done = false;
       for (int ring = 0; ring < 8 && !done; ++ring) {
-        float d = d0 + float(ring) * 4.5f;
-        int slots = std::max(8, int(2 * kPi * d / 4.0f));
+        float d = d0 + float(ring) * 8.5f;
+        int slots = std::max(8, int(2 * kPi * d / 7.0f));
         for (int k = 0; k < slots && !done; ++k) {
           // 0, +1, -1, +2, -2 ... slots round from straight away
           int step = (k + 1) / 2 * (k % 2 ? 1 : -1);
@@ -312,7 +312,7 @@ int MindMap::place_unplaced() {
     float r = star_radius(s.kind);
     for (int k = 0; k < 4000; ++k) {
       float a = float(k) * 2.39996f;  // the golden angle
-      float d = 6.0f + 2.2f * std::sqrt(float(k)) * 3;
+      float d = 12.0f + 13.0f * std::sqrt(float(k));
       float x = std::sin(a) * d, z = -std::cos(a) * d;
       if (clear_at(x, z, r, i)) {
         s.x = x, s.z = z, s.placed = true;
@@ -458,7 +458,7 @@ std::vector<MindLine> mind_lines(const MindMap& m, int hovered) {
     link_rgb(l.kind, rgb);
     ml.rgba[0] = rgb[0], ml.rgba[1] = rgb[1], ml.rgba[2] = rgb[2];
     ml.rgba[3] = l.kind == LinkKind::Relates ? 0.55f : 0.85f;
-    ml.width = l.kind == LinkKind::Part ? 0.16f : l.kind == LinkKind::Relates ? 0.09f : 0.13f;
+    ml.width = l.kind == LinkKind::Part ? 0.3f : l.kind == LinkKind::Relates ? 0.18f : 0.25f;
     if (!hot.empty() && (l.from == hot || l.to == hot)) ml.rgba[3] = 1, ml.width *= 1.6f;
     out.push_back(ml);
   }
@@ -558,12 +558,12 @@ MindMap starter_mind() {
   using K = StarKind;
   using S = StarStatus;
   at(add("second-brain", "My second brain", K::Goal, S::Active,
-         "Everything on my PC, live and around me"), 0, -34);
+         "Everything on my PC, live and around me"), 0, -70);
   at(add("fullimmersion", "FullImmersion", K::Project, S::Active, "The city that mirrors my PC",
          "https://github.com/halycon5/fullimmersion"), 0, 0);
-  at(add("rz-engine", "RZ Engine", K::Project, S::Active, "My engine: sophonts, OpenXR, Jolt"), -40, -6);
-  at(add("switchboard", "Switchboard", K::Project, S::Active, "Where my agents meet"), 40, -6);
-  at(add("central-hub", "Central Hub", K::Project, S::Active, "Urgencies, dailies and finances"), 0, 36);
+  at(add("rz-engine", "RZ Engine", K::Project, S::Active, "My engine: sophonts, OpenXR, Jolt"), -84, -10);
+  at(add("switchboard", "Switchboard", K::Project, S::Active, "Where my agents meet"), 84, -10);
+  at(add("central-hub", "Central Hub", K::Project, S::Active, "Urgencies, dailies and finances"), 0, 74);
   struct Part { const char* id; const char* title; S s; const char* note; };
   const Part parts[] = {
       {"flat-room", "Flat room and panels", S::Done, "M1: my windows round me"},

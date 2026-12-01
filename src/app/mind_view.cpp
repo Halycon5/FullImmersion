@@ -282,8 +282,13 @@ View MindView::view(float aspect) const {
 void MindView::fit(float aspect) {
   float cx, cz, half;
   map_.bounds(cx, cz, half);
-  float t = std::tan(cam_.fov_y / 2) * std::min(1.0f, aspect);
-  cam_.pos = {cx, std::clamp(half / t * 1.05f, 6.0f, 600.0f), cz};
+  // Each way: the board's extent across against the view's width, along against its height.
+  float lx = 1e30f, hx = -1e30f, lz = 1e30f, hz = -1e30f;
+  for (auto& s : map_.stars) lx = std::min(lx, s.x), hx = std::max(hx, s.x), lz = std::min(lz, s.z), hz = std::max(hz, s.z);
+  float hw = map_.stars.empty() ? half : (hx - lx) / 2 + 8, hd = map_.stars.empty() ? half : (hz - lz) / 2 + 8;
+  float t = std::tan(cam_.fov_y / 2);
+  float h = std::max(hd / t, hw / (t * aspect));
+  cam_.pos = {cx, std::clamp(h, 8.0f, 800.0f), cz};
   cam_.yaw = 0;
   cam_.pitch = kTopDown;
 }
@@ -369,11 +374,11 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     if (close_by && !s.open.empty()) body += L"\nDouble-click: " + w(s.open);
     Panel p;
     p.exe = "mind";
-    p.width = s.kind == StarKind::Goal ? 4.4f : s.kind == StarKind::Project ? 3.8f : s.kind == StarKind::Idea ? 2.4f : 2.9f;
+    p.width = s.kind == StarKind::Goal ? 8.4f : s.kind == StarKind::Project ? 7.4f : s.kind == StarKind::Idea ? 4.6f : 5.6f;
     if (close_by) p.width *= 1.15f;
     auto* pic = cards.get(w(s.title), body, status_srgb(s.status), p.aspect);
     float r_ = star_radius(s.kind);
-    Vec3 centre = s.core() - up * (r_ * 1.15f + 0.25f + p.panel_height() / 2);
+    Vec3 centre = s.core() - up * (r_ * 1.15f + 0.4f + p.panel_height() / 2);
     p.set_pose(centre, f * -1.0f, {std::sin(cam_.yaw), 0, -std::cos(cam_.yaw)});
     labels_.push_back(p);
     pics.push_back(pic);
@@ -390,7 +395,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
         L"see all · H hide this · Home back",
         0xC08CFF, p.aspect);
     float d = 2.0f, t = std::tan(cam_.fov_y / 2);
-    p.width = 1.25f * d * t;  // about a third of the view's width on a wide monitor
+    p.width = 0.95f * d * t;  // about a quarter of the view's width on a wide monitor
     Vec3 centre = cam_.pos + f * d - right * (d * t * aspect_ - p.width / 2 - 0.04f * d) -
                   up * (d * t - p.panel_height() / 2 - 0.04f * d);
     p.set_pose(centre, f * -1.0f, {std::sin(cam_.yaw), 0, -std::cos(cam_.yaw)});

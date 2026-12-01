@@ -51,7 +51,7 @@ static void test_file() {
   // Beta is part of Alpha: it sits near it.
   float dx = m.stars[1].x - m.stars[0].x, dz = m.stars[1].z - m.stars[0].z;
   float d = std::sqrt(dx * dx + dz * dz);
-  CHECK(d > 3 && d < 9);
+  CHECK(d > 6 && d < 16);
   // Round trip.
   MindMap back;
   CHECK(back.from_json(m.to_json(), &err));
@@ -69,7 +69,7 @@ static void test_edits() {
   for (size_t i = 0; i < m.stars.size(); ++i)
     for (size_t j = i + 1; j < m.stars.size(); ++j) {
       float dx = m.stars[i].x - m.stars[j].x, dz = m.stars[i].z - m.stars[j].z;
-      CHECK(std::sqrt(dx * dx + dz * dz) > 3.5f);
+      CHECK(std::sqrt(dx * dx + dz * dz) > 7.0f);
     }
   CHECK(m.new_id("Mind space") == "mind-space-2");
   CHECK(m.new_id("***") == "star");
@@ -85,9 +85,9 @@ static void test_edits() {
 
   // Picking from above.
   MindMap p;
-  p.from_json(R"({"stars": [{"id": "a", "x": 0, "z": 0}, {"id": "b", "x": 10, "z": 0}]})");
-  CHECK(p.pick({{10, 30, 0.2f}, {0, -1, 0}}) == 1);
-  CHECK(p.pick({{5, 30, 0}, {0, -1, 0}}) == -1);
+  p.from_json(R"({"stars": [{"id": "a", "x": 0, "z": 0}, {"id": "b", "x": 20, "z": 0}]})");
+  CHECK(p.pick({{20, 30, 0.2f}, {0, -1, 0}}) == 1);
+  CHECK(p.pick({{10, 30, 0}, {0, -1, 0}}) == -1);
 }
 
 static void test_door() {

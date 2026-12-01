@@ -44,7 +44,7 @@ void status_rgb(StarStatus s, float rgb[3]);
 void link_rgb(LinkKind k, float rgb[3]);
 uint32_t status_srgb(StarStatus s);  // 0xRRGGBB, for the cards
 float star_radius(StarKind k);       // metres
-constexpr float kStarHeight = 0.6f;  // stars float this high over the board; their labels lie on it
+constexpr float kStarHeight = 1.2f;  // stars float this high over the board; their labels lie on it
 
 struct Star {
   std::string id;     // short and unique; links use it
