@@ -184,6 +184,8 @@ struct App {
   std::wstring asset_dir;
   float scene_floor = 1e9f;     // the floor the scene was made for
   std::optional<Vec3> walk_to;  // a spot double-clicked on the floor: on the way there
+  Collider::Fall falling;       // you, off the floor (a jump, a drop); flat only
+  bool space_was_down = false;
   DWORD last_down_ms = 0;
   POINT last_down{-100, -100};
   double last_frame_ms = 0;
@@ -697,6 +699,7 @@ struct App {
   float eye_height() const { return -scene_floor; }  // flat: the eyes stand this high over the floor
   // Onto the floor under you (after a load, or a change of scene); back to the desk if there's none.
   void settle() {
+    falling = {};
     if (vr || collider.empty()) return;
     float g;
     Vec3& p = room.camera.pos;
@@ -743,15 +746,33 @@ struct App {
       // Long steps in short ones, so a wheel notch can't pass through a wall.
       int n = std::max(1, int(std::ceil(std::sqrt(dx * dx + dz * dz) / 0.2f)));
       for (int i = 0; i < n; ++i) {
-        Vec3 feet = collider.walk({p.x, p.y - eye_height(), p.z}, dx / n, dz / n);
+        Vec3 feet = collider.move({p.x, p.y - eye_height(), p.z}, dx / n, dz / n, falling);
         p = {feet.x, feet.y + eye_height(), feet.z};
       }
     } else {
-      p.x += dx, p.z += dz, p.y = 0;
+      p.x += dx, p.z += dz;
+      if (falling.on_ground) p.y = 0;
       keep_in_room(p);
     }
     if (!gliding) walk_to.reset();
     touch();
+  }
+  // Gravity on you while you're off the floor: a jump's arc, a drop off an edge, landing.
+  void fall_frame(float dt) {
+    if (falling.on_ground && collider.empty()) return;
+    Vec3& p = room.camera.pos;
+    if (collider.empty()) {  // the apartment: a flat floor at your feet
+      Vec3 feet{p.x, p.y, p.z};
+      collider.fall(feet, falling, dt);
+      if (feet.y <= 0) feet.y = 0, falling = {};
+      p.y = feet.y;
+    } else {
+      Vec3 feet{p.x, p.y - eye_height(), p.z};
+      collider.fall(feet, falling, dt);
+      p.y = feet.y + eye_height();
+      if (feet.y < -500) settle();  // fell out of the world somehow: back on a floor
+    }
+    if (!falling.on_ground) touch();
   }
   // Where a pixel's ray meets the floor, if it does (looking down at it, not too far off).
   std::optional<Vec3> floor_at(POINT local) {
@@ -1573,7 +1594,7 @@ struct App {
       }
     }
     // The keys, while the room has them (click empty space): WASD or the arrows walk; left and right, or Q and
-    // E, turn; Shift hurries.
+    // E, turn; Shift hurries; Space jumps.
     if (visible && GetForegroundWindow() == hwnd) {
       auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
       float ahead = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
@@ -1590,11 +1611,19 @@ struct App {
       p_was_down = p;
       float speed = key(VK_SHIFT) ? 4.5f : 1.8f;
       if (ahead != 0 || side != 0) walk_by(ahead * speed * dt, side * speed * dt);
+      bool space = key(VK_SPACE);
+      if (space && !space_was_down && falling.on_ground) {  // Space: jump (as RZ does: about 1.1 m)
+        falling.vy = Collider::Fall::kJump, falling.on_ground = false;
+        walk_to.reset();
+        touch();
+      }
+      space_was_down = space;
       if (turn != 0) {
         room.camera.yaw += turn * 1.9f * dt;
         touch();
       }
     }
+    fall_frame(dt);
     mouselook_frame();
     update_windows();
     agents_frame();
@@ -1824,6 +1853,7 @@ struct App {
     p.look_pitch = room.camera.pitch;
     p.run = std::clamp((body_speed - 2.2f) / 1.5f, 0.0f, 1.0f);
     p.first_person = first_person;
+    p.on_ground = falling.on_ground;
     p.dt = dt > 0 ? dt : 1 / 60.f;
     if (!collider.empty())
       p.ground = [this](float x, float z, float y) {

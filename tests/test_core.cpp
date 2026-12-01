@@ -551,6 +551,47 @@ static void test_map() {
   }
 }
 
+static void test_jump() {
+  // A floor at y 0, a 0.9 m ledge from z = 2 to 4 (too high to step up), a ceiling at 2.5 m over a corner.
+  Scene s;
+  s.quad("concretefloor005a", {-5, 0, -5}, {10, 0, 0}, {0, 0, 10});
+  s.quad("concretefloor005a", {-5, 0.9f, 2}, {10, 0, 0}, {0, 0, 2});
+  s.quad("concretefloor005a", {-5, 0, 2}, {10, 0, 0}, {0, 0.9f, 0});
+  s.quad("concretefloor005a", {-5, 0, 4}, {10, 0, 0}, {0, 0.9f, 0});
+  s.quad("concretefloor005a", {-5, 2.5f, -5}, {2, 0, 0}, {0, 0, 4});
+  Collider c;
+  c.build(s);
+  using Fall = Collider::Fall;
+  Fall f;
+  Vec3 p{0, 0, 1.5f};
+  for (int i = 0; i < 20; ++i) p = c.move(p, 0, 0.05f, f);
+  CHECK(p.z < 2 && near(p.y, 0) && f.on_ground);  // walked into it: too high a step
+  f.vy = Fall::kJump, f.on_ground = false;  // jump, still pushing on
+  float top = 0;
+  for (int i = 0; i < 120 && !(f.on_ground && i > 2); ++i) {
+    p = c.move(p, 0, 0.05f, f);
+    c.fall(p, f, 1 / 60.f);
+    top = std::max(top, p.y);
+  }
+  CHECK(f.on_ground && near(p.y, 0.9f) && p.z > 2);  // up onto it
+  CHECK(top < 1.15f);
+  p = {0, 0.9f, 2.2f};
+  p = c.move(p, 0, -0.3f, f);  // off its edge: a drop too far to step down
+  CHECK(!f.on_ground && p.z < 2 && near(p.y, 0.9f));
+  bool landed = false;
+  for (int i = 0; i < 60 && !landed; ++i) landed = c.fall(p, f, 1 / 60.f);
+  CHECK(landed && f.on_ground && near(p.y, 0));
+  p = {0, 0, -3}, f = {}, f.vy = Fall::kJump, f.on_ground = false, top = 0;  // a jump in the open: about 1.1 m
+  for (int i = 0; i < 120 && !f.on_ground; ++i) c.fall(p, f, 1 / 60.f), top = std::max(top, p.y);
+  CHECK(top > 1.0f && top < 1.15f && f.on_ground && near(p.y, 0));
+  p = {-4, 0, -3}, f = {}, f.vy = Fall::kJump, f.on_ground = false, top = 0;  // under the low ceiling: a bumped head
+  for (int i = 0; i < 120 && !f.on_ground; ++i) c.fall(p, f, 1 / 60.f), top = std::max(top, p.y);
+  CHECK(top < 0.72f && f.on_ground);
+  p = {0, 0, 4.9f}, f = {};
+  p = c.move(p, 0, 0.5f, f);  // the world's edge: no falling off it
+  CHECK(near(p.z, 4.9f) && f.on_ground);
+}
+
 static void test_live() {
   CHECK(friendly_app_name("C:#Program Files#obs-studio#bin#64bit#obs64.exe") == "OBS");
   CHECK(friendly_app_name("C:#Users#Fox#AppData#Local#Discord#app-1.0.9200#Discord.exe") == "Discord");
@@ -825,6 +866,7 @@ int main() {
   test_city8_apartment();
   test_rig();
   test_map();
+  test_jump();
   test_live();
   test_phone();
   test_task_kinds();
