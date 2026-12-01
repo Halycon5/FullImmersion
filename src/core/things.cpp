@@ -103,7 +103,7 @@ bool parse_things(const std::string& text, std::vector<Thing>& out, std::string&
       t.facing = v[3];
     } else {
       if (at) warn("\"at\" needs {\"map\": [x, y, z, facing]} or {\"desk\": [x, y, z, facing]}; put at the desk");
-      t.at = {-0.5f + 0.4f * float(i % 4), 0, -1.2f};  // a row in front of the desk, on the floor
+      t.at = {-0.45f + 0.9f * float(i % 3), 0, -2.0f - 0.8f * float(i / 3)};  // rows in front of the desk, on the floor
       t.settle = true;
       t.facing = 180;  // looking back at you
     }
