@@ -7,6 +7,7 @@
 #include "core/tasks.h"
 #include "core/vec.h"
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -53,7 +54,9 @@ class Crowd {
   std::vector<Spot> spots;
   std::vector<Npc> npcs;  // Claude first, when shown
   bool with_claude = true;
-  static constexpr int kMax = 15;               // tasks shown at once, besides Claude
+  // The named NPCs' own extras (their look files' accent, motto, pace, hangout), by look.
+  std::map<std::string, LookExtras> extras;
+  static constexpr int kMax = 15;               // background bots shown at once (named NPCs aren't counted)
   static constexpr float kMissingS = 90;        // a task gone from the feed this long goes home
   static constexpr float kHeight = 1.75f, kRadius = 0.35f;
 
@@ -77,6 +80,7 @@ class Crowd {
   void aim(Npc& n, Vec3 milk);  // where its mode sends it
   void place_in(Npc& n);         // its place in its workspot
   void choose_spot(Npc& n);
+  float pace_of(const Npc& n, float usual) const;
   void walk(Npc& n, float dt, int& routes_left);
   Vec3 on_floor(Vec3 p, float within) const;  // the walkable point nearest p
   const NavGrid* nav_ = nullptr;

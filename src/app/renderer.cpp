@@ -435,7 +435,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   if (has_scene()) draw_scene(v.pos);
   for (int i = 0; i < kBodies; ++i)
     if (bodies_[i].shown && bodies_[i].ready) draw_body(i);
-  if (!crowd_vbs_.empty() && !crowd_members_.empty()) draw_crowd(v);
+  if (crowd_frames(0) && !crowd_members_.empty()) draw_crowd(v);
   ctx_->OMSetDepthStencilState(ds_test_.get(), 0);  // beams and panels: hidden behind walls, never hiding them
 
   auto put = [&](const ItemCB& ic) {
@@ -877,18 +877,21 @@ void Renderer::draw_body(int slot) {
 
 void Renderer::set_crowd(const std::vector<uint32_t>& indices, const std::vector<std::array<float, 4>>& colours,
                          const std::vector<std::pair<uint32_t, uint32_t>>& ranges,
-                         const std::vector<std::vector<SceneVertex>>& frames) {
-  crowd_vbs_.clear();
-  crowd_ib_ = nullptr;
-  crowd_colours_ = colours;
-  crowd_ranges_ = ranges;
+                         const std::vector<std::vector<SceneVertex>>& frames, int body) {
+  if (body < 0 || body > 255) return;
+  if (body >= (int)crowd_.size()) crowd_.resize(size_t(body) + 1);
+  CrowdBody& cb = crowd_[size_t(body)];
+  cb = CrowdBody{};
+  cb.colours = colours;
+  cb.ranges = ranges;
   if (indices.empty() || frames.empty()) return;
   D3D11_BUFFER_DESC bd{};
   bd.Usage = D3D11_USAGE_IMMUTABLE;
   bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
   bd.ByteWidth = UINT(indices.size() * 4);
   D3D11_SUBRESOURCE_DATA sd{indices.data()};
-  winrt::check_hresult(device_->CreateBuffer(&bd, &sd, crowd_ib_.put()));
+  winrt::check_hresult(device_->CreateBuffer(&bd, &sd, cb.ib.put()));
+  cb.bytes = bd.ByteWidth;
   bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
   for (auto& f : frames) {
     if (f.empty()) continue;
@@ -896,13 +899,19 @@ void Renderer::set_crowd(const std::vector<uint32_t>& indices, const std::vector
     D3D11_SUBRESOURCE_DATA vd{f.data()};
     winrt::com_ptr<ID3D11Buffer> vb;
     winrt::check_hresult(device_->CreateBuffer(&bd, &vd, vb.put()));
-    crowd_vbs_.push_back(vb);
+    cb.vbs.push_back(vb);
+    cb.bytes += bd.ByteWidth;
   }
+}
+
+size_t Renderer::crowd_bytes() const {
+  size_t n = 0;
+  for (auto& b : crowd_) n += b.bytes;
+  return n;
 }
 
 void Renderer::draw_crowd(const View& v) {
   UINT stride = sizeof(SceneVertex), offset = 0;
-  ctx_->IASetIndexBuffer(crowd_ib_.get(), DXGI_FORMAT_R32_UINT, 0);
   ctx_->IASetInputLayout(scene_layout_.get());
   ctx_->VSSetShader(vs_crowd_.get(), nullptr, 0);
   ctx_->PSSetShader(ps_crowd_.get(), nullptr, 0);
@@ -926,8 +935,10 @@ void Renderer::draw_crowd(const View& v) {
     // Far off, or behind the eye (allowing for its size): not drawn.
     Vec3 mid = m.feet + Vec3{0, 0.9f, 0}, to = mid - v.pos;
     if (dot(to, to) > 70.0f * 70.0f || dot(to, v.fwd) < -1.2f) continue;
-    ID3D11Buffer* vb = crowd_vbs_[size_t(std::clamp(m.frame, 0, int(crowd_vbs_.size()) - 1))].get();
+    const CrowdBody& body = m.body > 0 && m.body < (int)crowd_.size() && !crowd_[m.body].vbs.empty() ? crowd_[m.body] : crowd_[0];
+    ID3D11Buffer* vb = body.vbs[size_t(std::clamp(m.frame, 0, int(body.vbs.size()) - 1))].get();
     ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    ctx_->IASetIndexBuffer(body.ib.get(), DXGI_FORMAT_R32_UINT, 0);
     // Frames face as yaw 0; this one turns by -yaw round y (as Body places itself: qy(pi - yaw)).
     Quat q = quat_axis_angle({0, 1, 0}, -m.yaw);
     Vec3 ex = rotate(q, {1, 0, 0}), ey = rotate(q, {0, 1, 0}), ez = rotate(q, {0, 0, 1});
@@ -937,16 +948,16 @@ void Renderer::draw_crowd(const View& v) {
     ctx_->Map(cb_crowd_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mp);
     memcpy(mp.pData, rows, sizeof rows);
     ctx_->Unmap(cb_crowd_.get(), 0);
-    for (size_t i = 0; i < crowd_ranges_.size() && i < crowd_colours_.size(); ++i) {
+    for (size_t i = 0; i < body.ranges.size() && i < body.colours.size(); ++i) {
       float* t = &cb[20 + 64];
-      const auto& c = crowd_colours_[i];
+      const auto& c = body.colours[i];
       for (int k = 0; k < 3; ++k) t[k] = c[k] + (m.tint[k] * (0.35f + 0.65f * c[k]) - c[k]) * m.tint_mix;
       t[3] = 1, t[4] = 0, t[5] = t[6] = t[7] = 0;
       D3D11_MAPPED_SUBRESOURCE ms;
       ctx_->Map(cb_scene_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms);
       memcpy(ms.pData, cb, sizeof cb);
       ctx_->Unmap(cb_scene_.get(), 0);
-      ctx_->DrawIndexed(crowd_ranges_[i].second, crowd_ranges_[i].first, 0);
+      ctx_->DrawIndexed(body.ranges[i].second, body.ranges[i].first, 0);
     }
   }
   ID3D11ShaderResourceView* none = nullptr;

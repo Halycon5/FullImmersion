@@ -29,6 +29,17 @@ uint32_t colour_of(const std::string& kind) {
   return 0xB0B0C8;
 }
 
+uint32_t tag_colour(const Npc& n) {
+  if (!n.task.accent.empty()) {
+    try {
+      return uint32_t(std::stoul(n.task.accent.substr(1), nullptr, 16)) & 0xFFFFFF;
+    } catch (...) {
+    }
+  }
+  if (n.task.background) return n.task.owner == "tfc" ? 0x8FD16F : colour_of("claude");
+  return colour_of(n.task.kind);
+}
+
 uint64_t stamp_of(const FILETIME& f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; }
 
 // The first and last `n` bytes of a file another program may be writing (shared, so it isn't held up).
@@ -434,14 +445,23 @@ void Npcs::gather(double now, const std::vector<Agent>& agents, Vec3 milk) {
   last_scan_ = now;
   scan_claude_code(now);
   read_tasks_file(now);
+  read_crew_file(now);
   board_.tick(now);
+  auto lower = [](std::string t) {
+    for (char& c : t) c = char(std::tolower((unsigned char)c));
+    return t;
+  };
+  auto crew_member = [&](const std::string& name) {
+    return std::any_of(crew_.begin(), crew_.end(), [&](const TaskInfo& c) { return lower(c.name) == lower(name); });
+  };
   std::vector<TaskInfo> all = local_;
   auto more = board_.all();
-  all.insert(all.end(), more.begin(), more.end());
+  for (auto& t : more)
+    if (!crew_member(t.name)) all.push_back(t);  // a crew agent's own report: they're about already, by name
   // Agents in the room who haven't reported a task of their own: their presence is their task.
   for (auto& a : agents) {
     bool has_own = std::any_of(more.begin(), more.end(), [&](const TaskInfo& t) { return t.name == a.name; });
-    if (has_own) continue;
+    if (has_own || crew_member(a.name)) continue;
     TaskInfo t;
     t.id = "agent:" + a.name;
     t.name = a.name;
@@ -453,7 +473,75 @@ void Npcs::gather(double now, const std::vector<Agent>& agents, Vec3 milk) {
     t.kind = kind_of(a.says + " " + a.state);
     all.push_back(t);
   }
+  // Everything so far is work under Claude or under the TFC pack: background bots.
+  int tfc_working = 0, tfc_all = 0;
+  for (auto& t : all) {
+    t.background = true;
+    t.owner = is_tfc(t) ? "tfc" : "claude";
+    if (t.owner == "tfc" && !done_state(t.state)) {
+      ++tfc_all;
+      tfc_working += t.state != "idle" && !waiting_state(t.state);
+    }
+  }
+  // The named: TFC, and the Switchboard's crew (Claude itself the crowd keeps).
+  TaskInfo tfc;
+  tfc.id = "tfc";
+  tfc.name = "TFC";
+  tfc.look = "tfc";
+  tfc.kind = "game";
+  tfc.source = "tfc";
+  tfc.state = tfc_working ? "working" : "idle";
+  tfc.title = tfc_all ? std::to_string(tfc_all) + (tfc_all == 1 ? " TFC task underway" : " TFC tasks underway")
+                      : "The TFC pack: nothing underway";
+  tfc.says = tfc.title;
+  tfc.seen_ms = now;
+  all.push_back(tfc);
+  all.insert(all.end(), crew_.begin(), crew_.end());
+  // Their looks: posed when new or changed; their extras for the walk.
+  std::vector<std::string> wanted{"claude"};
+  for (auto& t : all)
+    if (!t.background && !t.look.empty()) wanted.push_back(t.look);
+  looks_.want(wanted, now);
+  crowd_.extras = looks_.extras();
+  for (auto& t : all)
+    if (auto it = crowd_.extras.find(t.look); !t.look.empty() && it != crowd_.extras.end()) {
+      if (!it->second.accent.empty()) t.accent = it->second.accent;
+      t.motto = it->second.motto;
+    }
   crowd_.sync(all, milk);
+}
+
+// The Switchboard's crew: crew.json, kept by the Switchboard (see core/tasks.h). Read again when it changes; an
+// agent there long untouched is shown idle.
+void Npcs::read_crew_file(double now) {
+  if (dir_.empty()) return;
+  std::wstring path = dir_ + L"\\crew.json";
+  WIN32_FILE_ATTRIBUTE_DATA a;
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) {
+    crew_.clear(), crew_stamp_ = 0;
+    return;
+  }
+  uint64_t st = stamp_of(a.ftLastWriteTime);
+  FILETIME ft_now;
+  GetSystemTimeAsFileTime(&ft_now);
+  double age_s = stamp_of(ft_now) > st ? double(stamp_of(ft_now) - st) / 1e7 : 0;
+  if (st != crew_stamp_) {
+    crew_stamp_ = st;
+    std::ifstream f(path, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    std::vector<TaskInfo> got;
+    if (read_crew(ss.str(), now, got)) {
+      crew_ = std::move(got);
+      if (log) log(("npcs: the Switchboard's crew, " + std::to_string(crew_.size()) + " about").c_str());
+    } else if (log) {
+      log("npcs: crew.json isn't {\"agents\": [...]}");
+    }
+  }
+  for (auto& t : crew_) {
+    t.seen_ms = now;  // there while the file is
+    if (age_s > 15 * 60 && !waiting_state(t.state)) t.state = "idle";  // the Switchboard's not keeping it now
+  }
 }
 
 // --- each frame ---
@@ -467,47 +555,71 @@ void Npcs::frame(double now, Vec3 milk, Vec3 eye, const std::vector<Agent>& agen
   poll_nav();
   if (!nav_ready_) return;  // nobody walks till they know where the floor is
   if (now - last_scan_ >= kScanMs) gather(now, agents, milk);
+  looks_.poll(renderer);
   crowd_.step(dt, milk);
   workspot_marks(eye, cards, extras, pictures, beams);
 
   std::vector<Renderer::CrowdMember> members;
   for (auto& n : crowd_.npcs) {
+    const NpcLooks::Body* own = n.task.look.empty() ? nullptr : looks_.body(n.task.look);
+    int walk = own ? own->walk : walk_frames_, idle = own ? own->idle : idle_frame_, busy = own ? own->busy : busy_frames_;
+    float rate = own ? own->rate : walk_step_rate_;
     float& ph = phase_[n.task.id];
-    ph = std::fmod(ph + n.speed * dt * walk_step_rate_, 2 * kPi);
+    ph = std::fmod(ph + n.speed * dt * rate, 2 * kPi);
     Renderer::CrowdMember m;
-    if (n.speed > 0.25f) m.frame = int(ph / (2 * kPi) * float(walk_frames_)) % walk_frames_;
-    else if (n.busy > 0.5f) m.frame = idle_frame_ + 1 + int(std::fmod(now / 1000.0 * 9.0 / (2 * kPi), 1.0) * busy_frames_ + float(n.seed % 5)) % busy_frames_;
-    else m.frame = idle_frame_;
+    m.body = own ? own->slot : 0;
+    if (n.speed > 0.25f) m.frame = int(ph / (2 * kPi) * float(walk)) % walk;
+    else if (n.busy > 0.5f) {
+      double per = own ? 1.4 : 2 * kPi / 9.0;  // its own: a glance now and then; the plain body: tapping
+      m.frame = idle + 1 + int(std::fmod(now / 1000.0 / per, 1.0) * busy + float(n.seed % 5)) % busy;
+    } else m.frame = idle;
     m.feet = n.feet;
     m.yaw = n.yaw;
-    uint32_t c = colour_of(n.task.kind);
+    uint32_t c = tag_colour(n);
     m.tint[0] = float((c >> 16) & 255) / 255, m.tint[1] = float((c >> 8) & 255) / 255, m.tint[2] = float(c & 255) / 255;
-    m.tint_mix = n.claude ? 0.55f : 0.35f;
-    if (n.task.id == hovered_ || n.task.id == selected_) m.tint_mix += 0.25f;
+    m.tint_mix = own ? 0.0f : n.claude ? 0.55f : 0.35f;
+    if (n.task.id == hovered_ || n.task.id == selected_) m.tint_mix += own ? 0.15f : 0.25f;
     m.fade = n.fade;
     members.push_back(m);
+    // A named one's accent: a soft ring under its feet.
+    if (!n.task.background && !n.task.accent.empty() && n.fade > 0.3f && std::hypot(n.feet.x - eye.x, n.feet.z - eye.z) < 25) {
+      for (int k = 0; k < 16; ++k) {
+        float a0 = float(k) / 16 * 2 * kPi, a1 = float(k + 1) / 16 * 2 * kPi;
+        Beam b;
+        b.from = n.feet + Vec3{std::sin(a0) * 0.45f, 0.02f, -std::cos(a0) * 0.45f};
+        b.to = n.feet + Vec3{std::sin(a1) * 0.45f, 0.02f, -std::cos(a1) * 0.45f};
+        b.width = 0.03f;
+        b.rgba[0] = m.tint[0], b.rgba[1] = m.tint[1], b.rgba[2] = m.tint[2], b.rgba[3] = 0.6f * n.fade;
+        beams.push_back(b);
+      }
+    }
   }
   renderer.set_crowd_members(std::move(members));
   for (auto it = phase_.begin(); it != phase_.end();)
     it = crowd_.find(it->first) < 0 ? phase_.erase(it) : std::next(it);
   if (!selected_.empty() && crowd_.find(selected_) < 0) selected_.clear();
 
-  // Their tags: over their heads, turned to Milk; nearer ones (and Claude, and the one picked) only.
+  // Their tags: over their heads, turned to Milk; nearer ones (and Claude, and the one picked) only. A background
+  // bot's only when you point at it, pick it, or it waits on you.
   for (auto& n : crowd_.npcs) {
     if (n.fade < 0.3f) continue;
-    Vec3 top = n.feet + Vec3{0, head_height_ + 0.3f, 0};
+    const NpcLooks::Body* own = n.task.look.empty() ? nullptr : looks_.body(n.task.look);
+    Vec3 top = n.feet + Vec3{0, (own ? own->head : head_height_) + 0.3f, 0};
     float d = std::hypot(top.x - eye.x, top.z - eye.z);
     bool picked = n.task.id == selected_;
-    if (d > 35 && !picked && !n.claude) continue;
-    if (d < 0.6f) continue;  // standing in it
     bool waits = waiting_state(n.task.state);
-    uint32_t colour = waits ? 0xFF5A3C : colour_of(n.task.kind);
+    if (d > 35 && !picked && !n.claude) continue;
+    if (n.task.background && !picked && !waits && n.task.id != hovered_) continue;
+    if (d < 0.6f) continue;  // standing in it
+    uint32_t colour = waits ? 0xFF5A3C : tag_colour(n);
     std::string head = n.task.name + (n.task.state.empty() ? "" : ", " + n.task.state);
     std::string body;
     if (picked) {
       body = n.task.title;
       if (!n.task.says.empty() && n.task.says != n.task.title) body += "\n" + n.task.says;
       if (!n.task.where.empty()) body += "\nin " + n.task.where;
+      if (!n.task.motto.empty()) body += "\n\"" + n.task.motto + "\"";
+      if (n.task.background) body += std::string("\n(a task under ") + (n.task.owner == "tfc" ? "TFC)" : "Claude)");
       if (const Spot* sp = crowd_.spot_of(n); sp && !n.claude) body += std::string("\nat ") + sp->label;
       if (!n.task.open.empty() || n.claude) body += "\n(click again to open it)";
     } else {

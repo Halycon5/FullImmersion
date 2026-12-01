@@ -26,7 +26,31 @@ struct TaskInfo {
   std::string source;  // "claude-code", "door", "file", "agent"
   std::string where;   // its folder, if it has one
   double seen_ms = 0;  // when it was last heard from
+  // Who walks it. A named NPC (Claude, TFC, each Switchboard agent) wears its own look; the tasks under Claude or
+  // under the TFC pack are background bots: the plain body, no name tag till you point at one.
+  bool background = false;
+  std::string owner;   // a background bot's: "claude" or "tfc"
+  std::string look;    // a named NPC's look: its file in %APPDATA%\FullImmersion\looks (without .txt)
+  std::string accent;  // "#rrggbb": its name tag's colour ("" its kind's)
+  std::string motto;   // a line on its card
 };
+
+// A Switchboard agent's own extras in its look file (FullImmersion's lines, beside RZ's): `accent RRGGBB`, `motto
+// <words>`, `pace <m/s>`, `hangout <kind>`.
+struct LookExtras {
+  std::string accent;   // "#rrggbb", or ""
+  std::string motto;
+  float pace = 0;       // 0.8..2.0 m/s; 0 the usual
+  std::string hangout;  // a kind of work (task_kinds()); "" its own work's
+};
+LookExtras look_extras(const std::string& text);
+
+// The Switchboard's crew (%APPDATA%\FullImmersion\crew.json, kept by the Switchboard):
+//   {"at": ms, "agents": [{"id", "name", "role", "accent", "doing", "goal", "state", "tasks": [{"title", "state"}]}]}
+// state: working, idle, waiting (on Milk), offline (not shown). One named NPC each, "sb:<id>", wearing looks\<id>.
+bool read_crew(const std::string& text, double now_ms, std::vector<TaskInfo>& out);
+// The TFC pack's work (its folder, name or title says TFC).
+bool is_tfc(const TaskInfo& t);
 
 // The kinds of work, each with its own place in the city.
 //   code, build, research, writing, design, music, finance, game, chat; and "claude" (Claude itself)

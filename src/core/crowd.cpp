@@ -73,8 +73,14 @@ Vec3 Crowd::on_floor(Vec3 p, float within) const {
   return p;
 }
 
+float Crowd::pace_of(const Npc& n, float usual) const {
+  auto it = n.task.look.empty() ? extras.end() : extras.find(n.task.look);
+  return it != extras.end() && it->second.pace > 0 ? usual * it->second.pace / 1.3f : usual;
+}
+
 void Crowd::choose_spot(Npc& n) {
-  auto list = spots_for(n.task.kind);
+  auto it = n.task.look.empty() ? extras.end() : extras.find(n.task.look);
+  auto list = spots_for(it != extras.end() && !it->second.hangout.empty() ? it->second.hangout : n.task.kind);
   n.spot = list.empty() ? -1 : list[n.seed % list.size()];
   // Its place there: the lowest free one among those sharing it.
   std::vector<int> taken;
@@ -111,13 +117,13 @@ void Crowd::aim(Npc& n, Vec3 milk) {
       n.mode = Npc::Mode::Coming;
     }
     n.face = yaw_to(n.goal, milk);
-    n.pace = 1.6f;
+    n.pace = pace_of(n, 1.6f);
     return;
   }
   if (n.spot < 0 || n.spot >= (int)spots.size()) choose_spot(n);
   place_in(n);
   n.mode = Npc::Mode::Going;
-  n.pace = 1.3f;
+  n.pace = pace_of(n, 1.3f);
 }
 
 void Crowd::reaim(Vec3 milk) {
@@ -142,6 +148,7 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
     c.task.name = "Claude";
     c.task.kind = "claude";
     c.task.source = "claude";
+    c.task.look = "claude";
     c.seed = next_seed_++ * 2654435761u;
     c.feet = c.goal = on_floor(milk + Vec3{1.4f, 0, -1.0f}, 4.0f);
     c.fade = 1;
@@ -150,7 +157,7 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
   }
   int working = 0, waiting = 0;
   for (auto& t : tasks) {
-    if (done_state(t.state)) continue;
+    if (done_state(t.state) || !t.background || t.owner == "tfc") continue;  // Claude's own: the bots under it
     if (waiting_state(t.state)) ++waiting;
     else if (!is_idle(t)) ++working;
   }
@@ -179,8 +186,8 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
       n.pace = 1.4f;
     }
   }
-  int shown = 0;
-  for (auto& n : npcs) shown += !n.claude && n.mode != Npc::Mode::Leaving;
+  int shown = 0;  // background bots about
+  for (auto& n : npcs) shown += !n.claude && n.task.background && n.mode != Npc::Mode::Leaving;
   // New and changed.
   for (auto& t : tasks) {
     if (done_state(t.state)) continue;
@@ -190,10 +197,10 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
       npcs[i].missing = -1;
       npcs[i].spot = -1;
       aim(npcs[i], milk);
-      ++shown;
+      shown += t.background;
     }
     if (i < 0) {
-      if (shown >= kMax) continue;  // full: those already about stay (no swapping in and out)
+      if (t.background && shown >= kMax) continue;  // full: those already about stay (no swapping in and out)
       Npc n;
       n.task = t;
       if (n.task.kind.empty()) n.task.kind = kind_of(t.title + " " + t.name + " " + t.says);
@@ -213,7 +220,7 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
         npcs[i].reroute = false;
         npcs[i].route.clear();
       }
-      ++shown;
+      shown += t.background;
       continue;
     }
     Npc& n = npcs[i];

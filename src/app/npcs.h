@@ -14,6 +14,7 @@
 // %APPDATA%\FullImmersion\spots.txt).
 #pragma once
 #include "app/cards.h"
+#include "app/npc_looks.h"
 #include "app/renderer.h"
 #include "core/agents.h"
 #include "core/body.h"
@@ -41,6 +42,13 @@ class Npcs {
   // Made-up workspots come from the city's lit signs near the desk; yours from spots.txt.
   void set_map(const Scene& scene, const Collider& collider, float desk_floor_y);
   void set_dir(const std::wstring& appdata_dir) { dir_ = appdata_dir; }
+  // The named NPCs' looks (looks\<who>.txt) and RZ Engine's folder, for their own bodies.
+  void set_looks(const std::wstring& looks_dir, const std::wstring& rz_root) {
+    looks_.log = [this](const char* line) {
+      if (log) log(line);
+    };
+    looks_.start(looks_dir, rz_root);
+  }
 
   // A request at the door: true if it was ours (answered in `reply`). milk_feet for /spot.
   bool handle(const AgentRequest& req, double now_ms, Vec3 milk_feet, AgentReply& reply);
@@ -71,6 +79,7 @@ class Npcs {
   void gather(double now_ms, const std::vector<Agent>& agents, Vec3 milk_feet);
   void scan_claude_code(double now_ms);
   void read_tasks_file(double now_ms);
+  void read_crew_file(double now_ms);
   void save_spots();
   void read_spots();
   void make_up_spots();  // from the signs, once the nav is in
@@ -80,6 +89,9 @@ class Npcs {
   void open_task(const Npc& n);
 
   Crowd crowd_;
+  NpcLooks looks_;
+  std::vector<TaskInfo> crew_;  // the Switchboard's agents (crew.json)
+  uint64_t crew_stamp_ = 0;
   TaskBoard board_;
   bool loaded_ = false;
   int walk_frames_ = 0, busy_frames_ = 0, idle_frame_ = 0;

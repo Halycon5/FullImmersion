@@ -748,8 +748,8 @@ static void test_crowd() {
   Crowd c;
   c.spots = {{"code", {10, 0, 0}, "the terminals"}, {"chat", {-10, 0, 0}, "the plaza"}};
   TaskInfo a, w;
-  a.id = "a", a.name = "A", a.title = "refactor the renderer", a.kind = "code", a.seen_ms = 2;
-  w.id = "w", w.name = "W", w.title = "hello", w.seen_ms = 1;
+  a.id = "a", a.name = "A", a.title = "refactor the renderer", a.kind = "code", a.seen_ms = 2, a.background = true;
+  w.id = "w", w.name = "W", w.title = "hello", w.seen_ms = 1, w.background = true;
   Vec3 milk{0, 0, 0};
   c.sync({a, w}, milk);
   CHECK(c.npcs.size() == 3 && c.npcs[0].claude);  // Claude, then the tasks
@@ -876,6 +876,55 @@ static void test_nav() {
   CHECK(!through && std::hypot(c.npcs[it].feet.x - 5, c.npcs[it].feet.z) < 1.3f);
 }
 
+static void test_crew() {
+  std::vector<TaskInfo> crew;
+  CHECK(read_crew(R"({"at": 1, "agents": [
+    {"id": "origin", "name": "Origin", "role": "head", "accent": "#2b47e8", "doing": "merging the train", "goal": "Head dev", "state": "working",
+     "tasks": [{"title": "a", "state": "working"}, {"title": "b", "state": "done"}]},
+    {"id": "design", "name": "Naka", "goal": "Stylization and design: the look and feel", "doing": "idle since their last turn", "state": "working"},
+    {"id": "codex", "name": "Codex", "state": "offline"},
+    {"id": "../evil", "name": "X"},
+    {"id": "music", "name": "Dork", "goal": "The game's music and sound", "doing": "Which key?", "state": "waiting"}]})",
+                  5, crew));
+  CHECK(crew.size() == 3);
+  CHECK(crew[0].id == "sb:origin" && crew[0].look == "origin" && crew[0].accent == "#2b47e8" && crew[0].state == "working" &&
+        crew[0].title == "merging the train" && crew[0].says.find("1 task open") != std::string::npos && !crew[0].background);
+  CHECK(crew[1].state == "idle" && crew[1].title.rfind("Stylization", 0) == 0 && crew[1].kind == "design");
+  CHECK(waiting_state(crew[2].state) && crew[2].kind == "music");
+  CHECK(!read_crew("nope", 0, crew));
+  LookExtras x = look_extras("model rzcore\nchoice 3 Ears\naccent 2B47E8\r\nmotto keep the line moving\npace 9\nhangout Build\n");
+  CHECK(x.accent == "#2B47E8" && x.motto == "keep the line moving" && x.pace == 2.0f && x.hangout == "build");
+  CHECK(look_extras("hangout claude\naccent nothex").hangout.empty() && look_extras("accent nothex").accent.empty());
+  TaskInfo t;
+  t.where = "C:\\mods\\TFC-pack";
+  CHECK(is_tfc(t));
+  t.where = "", t.name = "TFC Rebuild";
+  CHECK(is_tfc(t));
+  t.name = "netfcx";
+  CHECK(!is_tfc(t));
+
+  // Named NPCs aren't counted against kMax, and keep their own pace and hangout.
+  Crowd c;
+  c.spots = {{"code", {10, 0, 0}, "the terminals"}, {"build", {-10, 0, 0}, "the workshop"}, {"chat", {0, 0, 10}, "the plaza"}};
+  c.extras["origin"] = {"#2b47e8", "", 2.0f, "build"};
+  std::vector<TaskInfo> all;
+  for (int i = 0; i < Crowd::kMax + 3; ++i) {
+    TaskInfo b;
+    b.id = "bg" + std::to_string(i), b.background = true, b.owner = "claude", b.kind = "code", b.seen_ms = i;
+    all.push_back(b);
+  }
+  TaskInfo o = crew[0];
+  o.kind = "code";
+  all.push_back(o);
+  c.sync(all, {0, 0, 0});
+  int bg = 0;
+  for (auto& n : c.npcs) bg += n.task.background;
+  CHECK(bg == Crowd::kMax && c.find("sb:origin") > 0);
+  int io = c.find("sb:origin");
+  CHECK(c.spot_of(c.npcs[io]) && c.spot_of(c.npcs[io])->kind == "build");
+  CHECK(c.npcs[0].task.title == std::to_string(Crowd::kMax + 3) + " tasks underway");
+}
+
 static void test_body_busy() {
   BodyModel m;
   // Too small a body to load: busy is only a pose field, it must not upset an empty body.
@@ -912,6 +961,7 @@ int main() {
   test_task_board();
   test_crowd();
   test_nav();
+  test_crew();
   test_body_busy();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;

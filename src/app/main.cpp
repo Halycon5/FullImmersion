@@ -1737,7 +1737,12 @@ struct App {
     double t0 = now_ms();
     std::string err;
     Sophont s;
-    if (!s.load(my_look, err, uint32_t(GetTickCount64()))) {
+    bool loaded;
+    {
+      std::lock_guard<std::mutex> rz_held(NpcLooks::rz_lock());  // the NPCs' looks load on a thread
+      loaded = s.load(my_look, err, uint32_t(GetTickCount64()));
+    }
+    if (!loaded) {
       logf("body: %s (%s)", err.c_str(), my_look.avatar_dir.c_str());
       return;
     }
@@ -1783,6 +1788,7 @@ struct App {
         l.avatar_dir = avatar_dir(rz, l.model.empty() ? "rzcore" : l.model);
         Sophont s;
         std::string err;
+        std::lock_guard<std::mutex> rz_held(NpcLooks::rz_lock());
         if (s.load(l, err, uint32_t(GetTickCount64()))) write_rz_look(file, l);
       }
       logf("customise: %s's look saved", narrow(who).c_str());
@@ -1814,6 +1820,7 @@ struct App {
       return;
     }
     if (!npcs.load(m, renderer)) logf("NPC body: nothing to pose");
+    npcs.set_looks(looks_dir(), rz_root());  // Claude, TFC and the Switchboard's crew wear their own
   }
   void load_steps() {
     std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));

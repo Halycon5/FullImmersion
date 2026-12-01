@@ -95,7 +95,7 @@ add_executable(FullImmersion WIN32
   src/app/shops_app.cpp
   src/app/boards_view.cpp
   src/app/tv.cpp
-  src/app/npcs.cpp
+  src/app/npcs.cpp src/app/npc_looks.cpp
   src/app/customise.cpp)
 target_link_libraries(FullImmersion PRIVATE fi_core fi_common openxr_loader d3dcompiler shell32 ole32 ws2_32 bcrypt winmm
                       windowscodecs comdlg32)
