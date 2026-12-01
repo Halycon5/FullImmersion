@@ -97,6 +97,11 @@ struct OpenWindow {
 // snapped.
 bool snap_to_panels(std::vector<Panel>& panels, int i, float reach = 0.1f);
 
+// Every panel tidied round `eye`, facing it, ahead along `yaw`: in rows on a curve `distance` out, the order
+// they were in left to right, a little gap between, the bottom row's middles at eye height and any more rows
+// stacked above it. Tilted ones stand up again.
+void tidy(std::vector<Panel>& panels, Vec3 eye, float yaw, float distance = 1.7f);
+
 int reattach(std::vector<Panel>& panels, const std::vector<OpenWindow>& open);
 
 }  // namespace fi

@@ -28,6 +28,12 @@ class BoardsView {
   // The bank and the task board are made from their data only: agents can't replace them.
   std::optional<AgentReply> handle(const AgentRequest& req);
   const std::vector<std::wstring>& dirs() const { return dirs_; }
+  // Carried by hand: the boards up last frame (ids and panels, in step), one moved live to a pose, then saved
+  // into places.json where it was let go. While one is carried the folders aren't read again.
+  const std::vector<std::string>& shown_ids() const { return shown_ids_; }
+  const std::vector<Panel>& shown() const { return shown_; }
+  void move_live(const std::string& id, Vec3 centre, Vec3 out);
+  void let_go(const std::string& id);
 
  private:
   struct Painted {
@@ -47,6 +53,9 @@ class BoardsView {
   std::string seen_;  // the folders' files and times when last read
   double next_read_ = 0;
   std::vector<std::string> ids_up_;
+  std::vector<std::string> shown_ids_;
+  std::vector<Panel> shown_;
+  std::string carrying_;
 };
 
 }  // namespace fi

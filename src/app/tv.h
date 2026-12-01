@@ -25,6 +25,11 @@ class Tv {
   bool hang(const Ray& r);
   bool can_hang() const { return !walls_.empty(); }
   bool hung() const { return spot_.has_value(); }
+  // Carried by hand: its frame (what you take hold of), moved live, saved when let go. Off its wall it floats
+  // where it's put (no stand).
+  const Panel* grab_panel() const { return spot_ ? &frame_ : nullptr; }
+  void move_live(Vec3 centre, Vec3 out);
+  void let_go() { save(); }
 
   void update(HWND own);  // every frame: what plays, its window, its new pictures
   void add_draws(std::vector<PanelDraw>& draws) const;
