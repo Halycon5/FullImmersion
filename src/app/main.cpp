@@ -39,6 +39,7 @@
 #include "app/cards.h"
 #include "app/customise.h"
 #include "app/live_overlay.h"
+#include "app/mind_view.h"
 #include "common/capture_watch.h"
 #include "core/live.h"
 #include "app/npcs.h"
@@ -83,10 +84,11 @@ using namespace fi;
 
 namespace {
 
-constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive = 4, kHotkeyPhone = 5;
+constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive = 4, kHotkeyPhone = 5,
+              kHotkeyMind = 6;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
                kMenuSceneNone = 5, kMenuSceneFlat = 6, kMenuTv = 7, kMenuTidy = 8,
-               kMenuCustomise = 9;
+               kMenuCustomise = 9, kMenuMind = 16;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
@@ -284,6 +286,10 @@ struct App {
   bool web_tried = false;  // Edge is started the first time a page is wanted, once
   double web_retry_at = 0;
   RecentLinks recent;      // artifacts.json beside the layout
+
+  // --- the mind space: Home swaps the city for a board of stars (src/app/mind_view.h) ---
+  MindView mind;
+  bool home_was_down = false;
 
   // --- shops ---
   std::unique_ptr<ShopFront> shops;
@@ -701,6 +707,17 @@ struct App {
     POINT local{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {  // wheel positions come in screen coordinates
       ScreenToClient(hwnd, &local);
+    }
+    if (mind.on()) {  // the mind space has the mouse
+      if (mouselook) {
+        if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) {  // a menu wants the cursor
+          if (msg == WM_RBUTTONUP) set_mouselook(false);
+          return;
+        }
+        local = middle();
+      }
+      mind.on_mouse(hwnd, msg, wp, local, renderer, [this] { take_keys(); });
+      return;
     }
     if (mouselook) {
       local = middle();  // you aim with your head; the dot is the pointer
@@ -1231,6 +1248,7 @@ struct App {
     AppendMenuW(m, MF_STRING, kMenuDesk, L"Back to my desk");
     AppendMenuW(m, MF_STRING, kMenuCustomise, L"Customise my look...");
     if (!room.panels.empty()) AppendMenuW(m, MF_STRING, kMenuTidy, L"Tidy my screens round me");
+    if (!vr) AppendMenuW(m, MF_STRING, kMenuMind, L"Mind space\tHome");
     HMENU around = CreatePopupMenu();
     AppendMenuW(around, MF_STRING | (room.scene == "city8" ? MF_CHECKED : 0), kMenuSceneCity, L"City 8 (RP_City8)");
     AppendMenuW(around, MF_STRING | (room.scene == "apartment" ? MF_CHECKED : 0), kMenuSceneFlat, L"A small City 8 flat");
@@ -1292,6 +1310,7 @@ struct App {
     else if (cmd == kMenuDesk) back_to_desk();
     else if (cmd == kMenuCustomise) open_customise();
     else if (cmd == kMenuTidy) tidy_round_me();
+    else if (cmd == kMenuMind) toggle_mind();
     else if (shops && cmd >= kMenuShopHere && cmd - kMenuShopHere < shops->shops().size()) {
       // A couple of metres ahead of you, facing you.
       Vec3 feet = room.camera.pos;
@@ -1725,6 +1744,7 @@ struct App {
     if (things) things->tick(now);
     door.serve([&](const AgentRequest& req) {
       if (req.method == "GET" && req.path == "/look") return look(req);
+      if (auto r = mind.handle(req)) return *r;
       if (req.method == "GET" && req.path == "/shops" && shops) return AgentReply{200, "application/json", shops->json()};
       if (req.method == "GET" && req.path == "/things" && things) return AgentReply{200, "application/json", things->json()};
       if (auto r = boards.handle(req)) return *r;
@@ -1949,6 +1969,15 @@ struct App {
     c.pitch = std::clamp(float(q("pitch", c.pitch * 180 / kPi) * kPi / 180), -1.5f, 1.5f);
     c.fov_y = std::clamp(float(q("fov", 70) * kPi / 180), 0.2f, 2.6f);
     View v = View::of_camera(c, float(w) / float(h));
+    if (mind.on()) {  // the mind space as you see it (yaw, pitch and fov still apply)
+      Camera mc = mind.camera();  // x, z and height (metres) move it over the board
+      mc.pos = {float(q("x", mc.pos.x)), float(std::clamp(q("height", mc.pos.y), 1.5, 800.0)), float(q("z", mc.pos.z))};
+      mc.yaw = float(q("yaw", mc.yaw * 180 / kPi) * kPi / 180);
+      mc.pitch = std::clamp(float(q("pitch", mc.pitch * 180 / kPi) * kPi / 180), -1.56f, 1.5f);
+      mc.fov_y = std::clamp(float(q("fov", mc.fov_y * 180 / kPi) * kPi / 180), 0.2f, 2.6f);
+      v = View::of_camera(mc, float(w) / float(h));
+      v.floor_y = 0;
+    }
     if (vr) {
       v.pos = head.position;
       v.floor_y = xr->floor_y();
@@ -1977,7 +2006,8 @@ struct App {
       draws.push_back(d);
     }
     add_extras(draws);
-    renderer.draw_view(v, rtv.get(), w, h, draws, agent_beams);
+    if (mind.on()) renderer.draw_view(v, rtv.get(), w, h, mind.draws(), mind.beams());
+    else renderer.draw_view(v, rtv.get(), w, h, draws, agent_beams);
     std::string png = encode_png(read_pixels(device.get(), tex.get(), w, h), w, h);
     if (png.empty()) return {500, "application/json", "{\"error\": \"couldn't encode the picture\"}"};
     return {200, "image/png", std::move(png)};
@@ -2383,6 +2413,7 @@ struct App {
   // --- the frame ---
   void frame() {
     if (vr) return vr_frame();
+    if (mind.on()) return mind_frame();
     if (headless) {  // only agents' requests and their pictures
       move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, 1 / 60.f, !third_person, room.camera.pos);
       web_frame();
@@ -2432,6 +2463,7 @@ struct App {
       bool p = key('P');
       if (p && !p_was_down) phone_next();
       p_was_down = p;
+      if (home_pressed()) return toggle_mind();
       float speed = key(VK_SHIFT) ? 4.5f : 1.8f;
       if (ahead != 0 || side != 0) walk_by(ahead * speed * dt, side * speed * dt);
       bool space = key(VK_SPACE);
@@ -2775,6 +2807,61 @@ struct App {
     }
   }
 
+  // --- the mind space ---
+  bool home_pressed() {
+    bool down = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;
+    bool press = down && !home_was_down;
+    home_was_down = down;
+    return press;
+  }
+  void toggle_mind() {
+    if (vr) {
+      logf("mind space: on the monitor only, for now");
+      return;
+    }
+    if (!mind.on()) {
+      pass->close();
+      pass->all_home();
+      if (drag != Drag::None) ReleaseCapture();
+      drag = Drag::None;
+      drag_panel = -1;
+      walk_to.reset();
+      mind.enter(renderer);
+      logf("mind space");
+    } else {
+      mind.leave(renderer);
+      renderer.set_scene(scene.indices.empty() ? nullptr : &scene, asset_dir);  // the city again, as it was
+      logf("mind space left");
+    }
+    last_frame_ms = 0;
+  }
+  void mind_frame() {
+    double t_now = now_ms();
+    float dt = last_frame_ms > 0 ? float(std::min(100.0, t_now - last_frame_ms) / 1000.0) : 0.0f;
+    last_frame_ms = t_now;
+    bool keys = !headless && visible && GetForegroundWindow() == hwnd;
+    if (keys && home_pressed()) return toggle_mind();
+    if (!keys) home_was_down = false;
+    mouselook_frame();
+    update_windows();
+    agents_frame();
+    if (!headless) live_frame();
+    mind.frame(dt, keys, hwnd, renderer, *cards);
+    if (mind.wants_leave()) return toggle_mind();
+    if (headless) {
+      if (now_ms() > quit_at) running = false;
+      Sleep(15);
+      return;
+    }
+    if (visible && renderer.width()) {
+      renderer.draw_window(mind.view(float(renderer.width()) / float(renderer.height())), mind.draws(), mind.beams());
+      renderer.present();
+    } else {
+      Sleep(16);
+    }
+    if (dirty && now_ms() - dirty_at > 800) save();
+  }
+
   Camera view_cam() const {
     Camera c = room.camera;
     if (!third_person || vr) return c;
@@ -2830,8 +2917,9 @@ struct App {
     ClientToScreen(hwnd, &m);
     LONG dx = c.x - m.x, dy = c.y - m.y;
     if (dx || dy) {
-      room.camera.yaw += float(dx) * 0.0025f;
-      room.camera.pitch = std::clamp(room.camera.pitch - float(dy) * 0.0025f, -1.45f, 1.45f);
+      Camera& cam = mind.on() ? mind.camera() : room.camera;
+      cam.yaw += float(dx) * 0.0025f;
+      cam.pitch = std::clamp(cam.pitch - float(dy) * 0.0025f, mind.on() ? -1.553f : -1.45f, 1.45f);
       SetCursorPos(m.x, m.y);
       touch();
     }
@@ -2886,6 +2974,15 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (app && wp == kHotkeyLive) app->set_live_mode(next_mode(app->live_mode));
       if (app && wp == kHotkeyLook && app->visible) app->set_mouselook(!app->mouselook);
       if (app && wp == kHotkeyPhone && app->visible) app->phone_next();
+      if (app && wp == kHotkeyMind && !app->vr) {  // Ctrl+Alt+Home: from anywhere, into the mind space and out
+        if (!app->visible) {
+          app->toggle();
+          if (!app->mind.on()) app->toggle_mind();
+        } else {
+          app->toggle_mind();
+        }
+        app->take_keys();
+      }
       return 0;
     case WM_SETCURSOR:
       if (app && app->mouselook && LOWORD(lp) == HTCLIENT) {
@@ -2965,6 +3062,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
       return 0;
     }
   }
+  bool start_in_mind = false;
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   for (int i = 1; i < argc; ++i) {
@@ -2981,6 +3079,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
       app.spawn_pictures = narrow(argv[++i]);
     } else if (a == L"--third-person") {
       app.third_person = true;
+    } else if (a == L"--mind") {  // start in the mind space
+      start_in_mind = true;
     } else if (a == L"--spawn" && i + 4 < argc) {
       app.spawn_at = std::array<float, 4>{float(_wtof(argv[i + 1])), float(_wtof(argv[i + 2])),
                                           float(_wtof(argv[i + 3])), float(_wtof(argv[i + 4]))};
@@ -3082,6 +3182,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
   else reattach(app.room.panels, app.open_windows());
   app.open_door(dir);
+  app.mind.log = [](const std::string& s) { logf("%s", s.c_str()); };
+  app.mind.read_only = app.headless;  // a look round for an agent changes nothing of yours
+  app.mind.init(dir);
+  if (start_in_mind && !app.vr) app.toggle_mind();
   if (!app.spawn_pictures.empty()) app.write_spawn_pictures();
   if (app.headless) logf("headless: agents' pictures only, quitting in %.0f s", (app.quit_at - now_ms()) / 1000);
   else {
@@ -3095,6 +3199,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (!app.badge.create(inst)) logf("live badge: Windows can't keep it out of captures here, so it stays hidden");
   if (!RegisterHotKey(app.hwnd, kHotkeyPhone, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P'))
     logf("Ctrl+Alt+P is taken by another program");
+  if (!app.vr && !RegisterHotKey(app.hwnd, kHotkeyMind, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_HOME))
+    logf("Ctrl+Alt+Home is taken by another program");
   if (!app.vr && !RegisterHotKey(app.hwnd, kHotkeyLook, MOD_NOREPEAT, VK_SUBTRACT))
     logf("Num- is taken by another program");
   DragAcceptFiles(app.hwnd, TRUE);
@@ -3146,6 +3252,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.pass->close();
   app.pass->all_home();  // your desktop as you left it
   app.save();
+  app.mind.flush();
   app.xr.reset();
   app.captures.clear();
   if (app.headless && !door_before.empty()) {

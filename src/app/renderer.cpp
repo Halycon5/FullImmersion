@@ -59,7 +59,27 @@ float4 ps_world(VO i) : SV_Target {
   // In a scene: over a city at night, smog lit orange from below, fading up to a deep blue-black. No floor.
   float3 haze = float3(0.16, 0.075, 0.035), top = float3(0.008, 0.010, 0.022);
   float3 city = lerp(haze, top, sqrt(saturate(d.y * 2.2 + 0.25)));
-  return float4(opts.x > 0.5 ? city : col, 1);
+  // The mind space (opts.y): deep space, far stars, and a dark board below with a faint metre grid and a
+  // brighter one every five, fading out with distance (further the higher you fly).
+  float3 sp = lerp(float3(0.020, 0.012, 0.045), float3(0.002, 0.003, 0.012), saturate(d.y * 1.5 + 0.3));
+  float3 ad = abs(d);
+  float2 face = ad.x > ad.y && ad.x > ad.z ? d.yz / ad.x : (ad.y > ad.z ? d.xz / ad.y : d.xy / ad.z);
+  float2 cell = floor(face * 160);
+  float hsh = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
+  float twinkle = saturate(1 - length(frac(face * 160) - 0.5) * 3) * step(0.985, hsh) * (hsh - 0.985) * 60;
+  sp += twinkle * float3(0.75, 0.8, 1.0);
+  float2 fw = fwidth(p);
+  float m1 = max(fw.x, fw.y);
+  float2 g1 = abs(frac(p - 0.5) - 0.5) / fw;
+  float2 p5 = p / 5, fw5 = fwidth(p5);
+  float2 g5 = abs(frac(p5 - 0.5) - 0.5) / fw5;
+  float l1 = (1 - saturate(min(g1.x, g1.y))) * saturate(1 - m1 * 4);
+  float l5 = (1 - saturate(min(g5.x, g5.y))) * saturate(1 - m1 * 0.8);
+  float reach = abs(drop) * 5 + 40;
+  float bfade = saturate(1 - t / reach);
+  float3 board = float3(0.010, 0.010, 0.024) + float3(0.35, 0.30, 0.65) * (l1 * 0.07 + l5 * 0.2) * bfade;
+  float3 space = d.y < 0 && drop < 0 ? lerp(sp, board, below) : sp;
+  return float4(opts.y > 0.5 ? space : opts.x > 0.5 ? city : col, 1);
 }
 
 // The surroundings: textured triangles, lit by a few point lights, or shining by themselves.
@@ -407,6 +427,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   fc.fwd[0] = v.fwd.x, fc.fwd[1] = v.fwd.y, fc.fwd[2] = v.fwd.z;
   fc.tans[0] = l, fc.tans[1] = r, fc.tans[2] = d, fc.tans[3] = u;
   fc.opts[0] = has_scene() ? 1.f : 0.f;
+  fc.opts[1] = space_ ? 1.f : 0.f;
   D3D11_MAPPED_SUBRESOURCE m;
   ctx_->Map(cb_frame_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
   memcpy(m.pData, &fc, sizeof fc);
@@ -433,9 +454,9 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   ctx_->Draw(3, 0);
 
   if (has_scene()) draw_scene(v.pos);
-  for (int i = 0; i < kBodies; ++i)
+  for (int i = 0; i < kBodies && !space_; ++i)
     if (bodies_[i].shown && bodies_[i].ready) draw_body(i);
-  if (crowd_frames(0) && !crowd_members_.empty()) draw_crowd(v);
+  if (!space_ && crowd_frames(0) && !crowd_members_.empty()) draw_crowd(v);
   ctx_->OMSetDepthStencilState(ds_test_.get(), 0);  // beams and panels: hidden behind walls, never hiding them
 
   auto put = [&](const ItemCB& ic) {
@@ -506,6 +527,26 @@ ID3D11ShaderResourceView* Renderer::texture(const std::wstring& dir, const std::
   UINT w = 0, h = 0;
   if (name == "white") {
     px = {0xffffffffu}, w = h = 1;
+  } else if (name == "glow" || name == "ring") {  // made here: a soft round glow, and a thin bright ring
+    w = h = 128;
+    px.resize(size_t(w) * h);
+    for (UINT y = 0; y < h; ++y)
+      for (UINT x = 0; x < w; ++x) {
+        float dx = (float(x) + 0.5f) / float(w) * 2 - 1, dy = (float(y) + 0.5f) / float(h) * 2 - 1;
+        float r = std::sqrt(dx * dx + dy * dy), a;
+        if (name == "glow") {
+          a = std::max(0.0f, 1 - r);
+          a = a * a * (0.35f + 0.65f * a);
+        } else {
+          float e = (r - 0.86f) / 0.06f;
+          a = std::exp(-e * e) + 0.25f * std::exp(-((r - 0.86f) / 0.2f) * ((r - 0.86f) / 0.2f));
+          a = std::min(1.0f, a);
+        }
+        // white, its strength in alpha too (Add multiplies by alpha); colour in linear light becomes sRGB here
+        uint32_t c = uint32_t(std::lround(std::pow(std::clamp(a, 0.0f, 1.0f), 1 / 2.2f) * 255));
+        uint32_t al = uint32_t(std::lround(std::clamp(a, 0.0f, 1.0f) * 255));
+        px[size_t(y) * w + x] = (al << 24) | (c << 16) | (c << 8) | c;
+      }
   } else {
     winrt::com_ptr<IWICImagingFactory> wic;
     winrt::com_ptr<IWICBitmapDecoder> dec;
