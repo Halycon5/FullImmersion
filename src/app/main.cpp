@@ -1370,13 +1370,16 @@ struct App {
       const char* name;
       const char* note;
       uint32_t colour;
+      const char* dir;  // where it starts; empty: its own folder
       std::vector<const char*> paths;
     };
     const Want wants[] = {
-        {"Prism Launcher", "Minecraft", 0x3FA34D,
-         {"%LOCALAPPDATA%\\Programs\\PrismLauncher\\prismlauncher.exe", "C:\\Program Files\\PrismLauncher\\prismlauncher.exe",
-          "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Prism Launcher.lnk"}},
-        {"RZ Engine", "Resonance Zero", 0x8C6CFF, {}},
+        {"Prism Launcher", "Minecraft", 0x3FA34D, "",
+         {"%LOCALAPPDATA%\\Programs\\PrismLauncher\\prismlauncher.exe", "C:\\Program Files\\PrismLauncher\\prismlauncher.exe"}},
+        // The game itself, started on its own (rz-settings.txt sits beside it); tools\\server\\join.bat joins the
+        // shared server instead, when its keeper is running.
+        {"RZ Engine", "Resonance Zero", 0x8C6CFF, "E:\\RZ Engine Optimized\\out\\build\\release",
+         {"E:\\RZ Engine Optimized\\out\\build\\release\\rz.exe"}},
     };
     std::vector<Thing> out;
     for (auto& w : wants) {
@@ -1386,6 +1389,7 @@ struct App {
         t.item.name = w.name;
         t.item.note = w.note;
         t.item.run = path;
+        t.item.dir = w.dir;
         t.colour = w.colour;
         t.settle = true;  // written without a place: it starts in the row in front of the desk
         out.push_back(t);
