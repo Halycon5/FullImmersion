@@ -2540,11 +2540,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.load_steps();
   app.load_crowd();
   if (!app.headless) app.watch_files();
-  if (!app.spawn_pictures.empty()) app.write_spawn_pictures();
   if (app.collider.empty()) app.keep_in_room(app.room.camera.pos);
   if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
   else reattach(app.room.panels, app.open_windows());
   app.open_door(dir);
+  if (!app.spawn_pictures.empty()) app.write_spawn_pictures();
   if (app.headless) logf("headless: agents' pictures only, quitting in %.0f s", (app.quit_at - now_ms()) / 1000);
   else {
 
