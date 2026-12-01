@@ -82,6 +82,9 @@ class Renderer {
   void update_body(int slot, const std::vector<SceneVertex>& vertices);
   void show_body(int slot, bool on) { bodies_[slot].shown = on; }
   void show_crosshair(bool on) { crosshair_ = on; }
+  // The mind space: its own backdrop (deep space over a dark board at the view's floor), and no bodies or crowd.
+  void set_space(bool on) { space_ = on; }
+  bool space() const { return space_; }
   // The crowd (the city's NPCs, src/core/crowd.h): one body posed ahead of time into a few frames (a vertex buffer
   // each, its feet at the origin facing as yaw 0), every NPC drawn in one of them, turned and set down where it
   // stands. Nothing is skinned while drawing. set_crowd with no frames takes it away.
@@ -152,6 +155,7 @@ class Renderer {
   std::vector<std::pair<uint32_t, uint32_t>> crowd_ranges_;
   std::vector<CrowdMember> crowd_members_;
   bool crosshair_ = false;
+  bool space_ = false;
   float scene_cb_[4 * 23] = {};  // the lights as last drawn with (the body is lit the same)
   std::vector<SceneLight> all_lights_;           // the scene's, the nearest 8 drawn with
   std::map<std::string, std::array<float, 3>> averages_;  // each texture's average colour

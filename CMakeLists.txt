@@ -10,7 +10,7 @@ enable_testing()
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
             src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp
             src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp
-            src/core/tasks.cpp src/core/crowd.cpp)
+            src/core/tasks.cpp src/core/crowd.cpp src/core/mind.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_board_tests tests/test_boards.cpp)
@@ -22,6 +22,9 @@ add_test(NAME core COMMAND fi_tests)
 add_executable(fi_shop_tests tests/test_shops.cpp)
 target_link_libraries(fi_shop_tests PRIVATE fi_core)
 add_test(NAME shops COMMAND fi_shop_tests)
+add_executable(fi_mind_tests tests/test_mind.cpp)
+target_link_libraries(fi_mind_tests PRIVATE fi_core)
+add_test(NAME mind COMMAND fi_mind_tests)
 # A sophont read, worn and walked (needs RZ Engine's avatars: FI_RZ_AVATAR=<its avatars\rzcore>; skipped without).
 add_executable(sophont_check tests/sophont_check.cpp)
 target_link_libraries(sophont_check PRIVATE fi_core)
@@ -95,7 +98,8 @@ add_executable(FullImmersion WIN32
   src/app/shops_app.cpp
   src/app/boards_view.cpp
   src/app/tv.cpp
-  src/app/npcs.cpp)
+  src/app/npcs.cpp
+  src/app/mind_view.cpp)
 target_link_libraries(FullImmersion PRIVATE fi_core fi_common openxr_loader d3dcompiler shell32 ole32 ws2_32 bcrypt winmm
                       windowscodecs)
 
