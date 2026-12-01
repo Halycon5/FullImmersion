@@ -1,5 +1,6 @@
 #include "app/things_app.h"
 #include <shellapi.h>
+#include <commctrl.h>  // commoncontrols.h needs IMAGELISTDRAWPARAMS, IMAGEINFO and ILD_* from here
 #include <commoncontrols.h>
 #include <algorithm>
 #include <cctype>
