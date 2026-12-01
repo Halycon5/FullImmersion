@@ -23,11 +23,17 @@ struct SophontLook {
   std::string model = "rzcore";  // which of RZ's avatars (its settings' `model` line): a folder in its avatars folder
   float height = 1.75f;    // metres
   uint32_t eye_colour = 0xF2F4FF;  // 0xRRGGBB, the eyes' glow
+  // A colour choice's own colour ("Plate colour" -> 0xRRGGBB, as picked on screen), over whichever of its options
+  // is worn: any colour at all, not only the avatar's presets.
+  std::vector<std::pair<std::string, uint32_t>> tints;
+  uint32_t tint(const std::string& choice) const;  // its own colour, or kNoTint
+  void set_tint(const std::string& choice, uint32_t rgb);  // kNoTint takes it away
+  static constexpr uint32_t kNoTint = 0xFFFFFFFFu;
 };
-// A look from RZ's settings file (its `model`, `height`, `choice` and `eyes` lines); false if it can't be read. Leaves
-// avatar_dir alone.
+// A look from a file in RZ's settings' words (its `model`, `height`, `choice` and `eyes` lines, and FullImmersion's
+// `tint RRGGBB <choice>`); false if it can't be read. Leaves avatar_dir alone.
 bool read_rz_look(const std::string& settings_path, SophontLook* out);
-// ... and the other way: `choice` and `height` lines, kept with anything else the file has. False if it can't write.
+// ... and the other way: those lines, kept with anything else the file has. False if it can't write.
 bool write_rz_look(const std::string& settings_path, const SophontLook& look);
 
 // How it's moving this frame. FullImmersion's axes and yaw: metres, y up, yaw as the camera's (0 looks down -z,
@@ -102,6 +108,8 @@ class Sophont {
     std::string name;
     std::vector<std::string> options;
     int worn = 0;
+    bool colour = false;  // a colour choice (its options presets; a look's tint can be any colour instead)
+    std::string group;    // the page it's on, as the avatar groups them ("Head", "Torso"...; "" none)
   };
   std::vector<Choice> choices() const;
 

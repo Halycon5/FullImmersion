@@ -253,6 +253,31 @@ int main(int argc, char** argv) {
     if (rzcore) CHECK(patterned >= 2);
     if (const char* dump = std::getenv("FI_DUMP")) write_ply(p, std::string(dump) + "_pattern", 0);
   }
+  // Its own colours: any colour on a colour choice (here the plates in hot pink), kept in a look file and read back.
+  if (rzcore) {
+    SophontLook own = look;
+    own.set_tint("Plate colour", 0xFF3399);
+    own.eye_colour = 0x33FF66;
+    const std::string file = "sophont_check_look.txt";
+    CHECK(write_rz_look(file, own));
+    SophontLook back;
+    CHECK(read_rz_look(file, &back));
+    std::remove(file.c_str());
+    CHECK(back.tint("Plate colour") == 0xFF3399 && back.eye_colour == 0x33FF66 && back.choices == own.choices);
+    back.avatar_dir = own.avatar_dir;
+    Sophont t;
+    CHECK(t.load(back, err, 1));
+    bool pink = false;
+    for (auto& b : t.batches())
+      if (b.material == "plate" && b.rgba[0] > 10 * b.rgba[1] && b.rgba[2] > 0.2f * b.rgba[0] && b.rgba[2] < 0.45f * b.rgba[0])
+        pink = true;  // (by its hue: a pattern over it scales the whole colour)
+    std::printf("own colours: plates %s\n", pink ? "pink" : "NOT pink");
+    CHECK(pink);
+    int colours = 0;
+    for (auto& c : t.choices()) colours += c.colour;
+    CHECK(colours >= 4);
+  }
+
   std::printf(failed ? "sophont: %d FAILED\n" : "sophont: all good\n", failed);
   return failed ? 1 : 0;
 }
