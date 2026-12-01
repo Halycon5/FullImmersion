@@ -119,7 +119,7 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
   HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
   HGDIOBJ old = SelectObject(dc, bmp);
   SetBkMode(dc, TRANSPARENT);
-  HFONT big = font(34, FW_SEMIBOLD), mid = font(24, FW_SEMIBOLD), small = font(19, FW_NORMAL), glyph = font(46, FW_BOLD);
+  HFONT big = font(34, FW_SEMIBOLD), mid = font(24, FW_SEMIBOLD), little = font(19, FW_NORMAL), glyph = font(46, FW_BOLD);
 
   RECT all{0, 0, W, H};
   HBRUSH back = CreateSolidBrush(kBack);
@@ -141,7 +141,7 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
   }
   text(dc, L"Click a tile and it comes to your hand: click again to put it down. Type to search. Esc or Tab closes.",
-       {SpawnMenu::kPad, H - 118, SpawnMenu::kSide - SpawnMenu::kPad, H - SpawnMenu::kPad}, small, kDim, DT_WORDBREAK);
+       {SpawnMenu::kPad, H - 118, SpawnMenu::kSide - SpawnMenu::kPad, H - SpawnMenu::kPad}, little, kDim, DT_WORDBREAK);
 
   // The search box and the buttons.
   auto sr = menu.search_rect();
@@ -184,7 +184,7 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
     text(dc, widen(t.label), {r.x + 10, iy + 72, r.x + r.w - 10, iy + 72 + 52}, mid, kText,
          DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL);
     if (!t.detail.empty())
-      text(dc, widen(t.detail), {r.x + 10, r.y + r.h - 28, r.x + r.w - 10, r.y + r.h - 6}, small, kDim,
+      text(dc, widen(t.detail), {r.x + 10, r.y + r.h - 28, r.x + r.w - 10, r.y + r.h - 6}, little, kDim,
            DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
   if (more > 0) {  // where you are in a long list
@@ -222,7 +222,7 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
   }
   SelectObject(dc, old);
   DeleteObject(bmp);
-  for (HFONT f : {big, mid, small, glyph}) DeleteObject(f);
+  for (HFONT f : {big, mid, little, glyph}) DeleteObject(f);
   DeleteDC(dc);
   return srv_.get();
 }

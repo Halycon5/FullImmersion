@@ -1057,8 +1057,8 @@ struct App {
     CreateDirectoryW(d.c_str(), nullptr);
     ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
   }
-  void go_to_scene(const std::string& scene) {
-    room.scene = scene;
+  void go_to_scene(const std::string& where) {
+    room.scene = where;
     room.camera.pos = {};  // a new place: start at the desk
     scene_floor = 1e9f;
     apply_scene(floor_here());
