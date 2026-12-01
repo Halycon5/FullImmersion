@@ -46,6 +46,8 @@
 #include "app/renderer.h"
 #include "app/shops_app.h"
 #include "app/live_edit.h"
+#include "app/spawn_view.h"
+#include "core/spawn.h"
 #include "app/tv.h"
 #include "app/xr.h"
 #include "core/map.h"
@@ -55,6 +57,7 @@
 #include <mmsystem.h>
 #include "common/capture.h"
 #include "common/input.h"
+#include <functional>
 #include <set>
 #include <array>
 #include <cwctype>
@@ -182,6 +185,14 @@ struct App {
   std::vector<Movable> movables;
   int drag_movable = -1, hover_movable = -1;
   Movable carried;  // the one being carried (a copy: movables is gathered again each frame)
+  // The spawn menu (Tab, or right-click empty space): tiles of everything you can bring, each with what it does.
+  bool spawn_open = false;
+  SpawnMenu spawn;
+  std::vector<SpawnTile> spawn_tiles;
+  std::vector<std::function<void()>> spawn_acts;
+  std::unique_ptr<SpawnView> spawn_view;
+  Panel spawn_board;  // where it hangs, in front of your eyes (again each frame)
+  SpawnMenu::Hit spawn_hover;
   POINT drag_from{};
   float drag_yaw = 0, drag_pitch = 0;
   float drag_dyaw = 0, drag_dh = 0;  // a carried panel: where it sits from the pointer
@@ -536,6 +547,10 @@ struct App {
       }
     }
 
+    if (spawn_open && drag == Drag::None) {
+      spawn_mouse(msg, wp, local);
+      return;
+    }
     if (drag != Drag::None) {
       if (msg == WM_MOUSEMOVE) {
         if (drag == Drag::Look) {
@@ -686,7 +701,7 @@ struct App {
       }
       case WM_RBUTTONUP:
         if (hit && hit->handle) panel_menu(hit->panel);
-        else room_menu();
+        else open_spawn();
         break;
       default: break;
     }
@@ -1006,13 +1021,7 @@ struct App {
     else if (cmd == kMenuLiveOn) set_live_mode(LiveMode::On);
     else if (cmd == kMenuLiveOff) set_live_mode(LiveMode::Off);
     else if (cmd == kMenuDesk) back_to_desk();
-    else if (cmd == kMenuTidy) {
-      // Round where you stand (your head, in the headset), ahead the way you face.
-      Vec3 eye = vr ? head.position : room.camera.pos;
-      tidy(room.panels, eye, room.camera.yaw);
-      touch();
-      logf("tidied %zu screens", room.panels.size());
-    }
+    else if (cmd == kMenuTidy) tidy_round_me();
     else if (shops && cmd >= kMenuShopHere && cmd - kMenuShopHere < shops->shops().size()) {
       // A couple of metres ahead of you, facing you.
       Vec3 feet = room.camera.pos;
@@ -1021,24 +1030,194 @@ struct App {
       shops->put_here(int(cmd - kMenuShopHere),
                       place_here(feet, room.camera.yaw, shops->map(), shops->spawn(), shops->spawn_yaw(), shops->floor_y()));
     } else if (cmd == kMenuShopEdit && shops) {
-      ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + shops->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+      edit_shops();
     } else if (cmd == kMenuShopScripts && shops) {
-      std::wstring d = shops->path().substr(0, shops->path().find_last_of(L'\\')) + L"\\scripts";
-      CreateDirectoryW(d.c_str(), nullptr);
-      ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      open_scripts();
     } else if (cmd == kMenuTv) {
       if (at_room && !tv->hang(renderer.ray_through(view_cam(), float(at.x), float(at.y))))
         MessageBoxW(hwnd, L"The TV doesn't fit there. Point at a flat, clear stretch of wall, or at open floor.",
                     L"FullImmersion", MB_ICONINFORMATION);
     }
-    else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone || cmd == kMenuSceneFlat) {
-      room.scene = cmd == kMenuSceneCity ? "city8" : cmd == kMenuSceneFlat ? "apartment" : "none";
-      room.camera.pos = {};  // a new place: start at the desk
-      scene_floor = 1e9f;
-      apply_scene(floor_here());
-      touch();
-    }
+    else if (cmd == kMenuSceneCity || cmd == kMenuSceneNone || cmd == kMenuSceneFlat)
+      go_to_scene(cmd == kMenuSceneCity ? "city8" : cmd == kMenuSceneFlat ? "apartment" : "none");
     else if (cmd == kMenuQuit) running = false;
+  }
+  void tidy_round_me() {  // round where you stand (your head, in the headset), ahead the way you face
+    Vec3 eye = vr ? head.position : room.camera.pos;
+    tidy(room.panels, eye, room.camera.yaw);
+    touch();
+    logf("tidied %zu screens", room.panels.size());
+  }
+  void edit_shops() {
+    if (shops) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + shops->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+  }
+  void open_scripts() {
+    if (!shops) return;
+    std::wstring d = shops->path().substr(0, shops->path().find_last_of(L'\\')) + L"\\scripts";
+    CreateDirectoryW(d.c_str(), nullptr);
+    ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  }
+  void go_to_scene(const std::string& scene) {
+    room.scene = scene;
+    room.camera.pos = {};  // a new place: start at the desk
+    scene_floor = 1e9f;
+    apply_scene(floor_here());
+    touch();
+  }
+
+  // --- the spawn menu ---
+  // Every tile and what it does. Each kind of thing adds its own here (and nowhere else), in its own category.
+  void spawn_fill() {
+    spawn_tiles.clear();
+    spawn_acts.clear();
+    auto add = [&](SpawnTile t, std::function<void()> act) {
+      spawn_tiles.push_back(std::move(t));
+      spawn_acts.push_back(std::move(act));
+    };
+    // Your windows not in the room yet: pinned, and in your hand.
+    for (auto& w : open_windows()) {
+      if (std::any_of(room.panels.begin(), room.panels.end(), [&](auto& p) { return p.window == w.window; })) continue;
+      SpawnTile t{"Windows", w.title, w.exe, "", "hwnd:" + std::to_string(w.window), 0x6c8cff, false};
+      add(t, [this, w] { hold_panel(pin(w)); });
+    }
+    // The ones in it: brought to you.
+    for (int i = 0; i < (int)room.panels.size(); ++i) {
+      const Panel& p = room.panels[i];
+      SpawnTile t{"My screens", p.title.empty() ? p.exe : p.title, p.window ? p.exe + ": bring it here" : p.exe + " (closed)",
+                  "", p.window ? "hwnd:" + std::to_string(p.window) : "", 0x5cc8ff, false};
+      add(t, [this, i] { hold_panel(i); });
+    }
+    // The things standing in the city, carried to wherever you are.
+    gather_movables();
+    for (int k = 0; k < (int)movables.size(); ++k) {
+      const Movable& m = movables[k];
+      SpawnTile t;
+      t.category = "Things";
+      if (m.kind == Movable::Kind::Tv) t.label = "The TV", t.detail = "plays what you watch", t.glyph = "TV", t.rgb = 0xff8c5c;
+      else if (m.kind == Movable::Kind::Board) {
+        t.label = m.id, t.detail = "a board", t.rgb = 0x5cffb0;
+        if (!t.label.empty()) t.label[0] = char(std::toupper((unsigned char)t.label[0]));
+      } else if (shops && m.index < (int)shops->shops().size()) {
+        const Shop& sh = shops->shops()[m.index];
+        t.label = sh.name, t.detail = sh.sign.empty() ? "a shop" : sh.sign, t.rgb = sh.accent;
+      }
+      add(t, [this, k] { hold_movable(k); });
+    }
+    // Every shop's programs, scripts and links, each shop its own category.
+    if (shops)
+      for (int s = 0; s < (int)shops->shops().size(); ++s) {
+        const Shop& sh = shops->shops()[s];
+        for (int row = 0; row < (int)sh.items.size(); ++row) {
+          const ShopItem& it = sh.items[row];
+          SpawnTile t{sh.name, it.name, it.note, "", it.run, sh.accent, false};
+          add(t, [this, s, row] { shops->open(s, row); });
+        }
+      }
+    // The room itself.
+    auto room_tile = [&](const char* label, const char* detail, const char* glyph, bool on, std::function<void()> act) {
+      add(SpawnTile{"Room", label, detail, glyph, "", 0xc08cff, on}, std::move(act));
+    };
+    room_tile("Back to my desk", "where your screens are", "D", false, [this] { back_to_desk(); });
+    if (!room.panels.empty()) room_tile("Tidy my screens", "in rows round you", "T", false, [this] { tidy_round_me(); });
+    room_tile("City 8", "RP_City8", "C8", room.scene == "city8", [this] { go_to_scene("city8"); });
+    room_tile("A small flat", "City 8's apartment", "F", room.scene == "apartment", [this] { go_to_scene("apartment"); });
+    room_tile("Nothing", "the grid", "#", room.scene == "none", [this] { go_to_scene("none"); });
+    room_tile("Live badge: auto", "when something captures", "L", live_mode == LiveMode::Auto, [this] { set_live_mode(LiveMode::Auto); });
+    room_tile("Live badge: always", "I'm live", "L", live_mode == LiveMode::On, [this] { set_live_mode(LiveMode::On); });
+    room_tile("Live badge: never", "", "L", live_mode == LiveMode::Off, [this] { set_live_mode(LiveMode::Off); });
+    room_tile("Edit the shops", "shops.json", "{}", false, [this] { edit_shops(); });
+    room_tile("Scripts folder", "the kiosk's scripts", "S", false, [this] { open_scripts(); });
+    room_tile("Hide the room", "Ctrl+Alt+F", "H", false, [this] { toggle(); });
+    room_tile("Quit", "Ctrl+Alt+Q", "Q", false, [this] { running = false; });
+  }
+  void open_spawn() {
+    if (vr || !visible) return;
+    set_mouselook(false);
+    pass->close();
+    spawn_fill();
+    spawn.set(spawn_tiles);
+    spawn_open = true;
+    spawn_hover = {};
+    take_keys();  // for the search
+  }
+  void close_spawn() {
+    spawn_open = false;
+    spawn_hover = {};
+    if (spawn_view) spawn_view->forget_icons();
+  }
+  SpawnMenu::Hit spawn_hit(POINT local, bool* on_it = nullptr) {
+    Room one;
+    one.panels.push_back(spawn_board);
+    auto h = one.pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+    if (on_it) *on_it = h && !h->handle;
+    return h && !h->handle ? spawn.hit(h->u, h->v, spawn_tiles) : SpawnMenu::Hit{};
+  }
+  void spawn_mouse(UINT msg, WPARAM wp, POINT local) {
+    bool on = false;
+    auto h = spawn_hit(local, &on);
+    switch (msg) {
+      case WM_MOUSEMOVE: spawn_hover = h; break;
+      case WM_MOUSEWHEEL:
+        spawn.wheel(GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA, spawn.shown(spawn_tiles).size());
+        spawn_hover = spawn_hit(local);
+        break;
+      case WM_RBUTTONUP: close_spawn(); break;
+      case WM_LBUTTONUP:  // (on the way up, so the click that picks a tile doesn't also put it down)
+        if (!on) close_spawn();
+        else if (h.kind == SpawnMenu::Hit::Category) spawn.pick_category(h.index);
+        else if (h.kind == SpawnMenu::Hit::Up) spawn.wheel(1, spawn.shown(spawn_tiles).size());
+        else if (h.kind == SpawnMenu::Hit::Down) spawn.wheel(-1, spawn.shown(spawn_tiles).size());
+        else if (h.kind == SpawnMenu::Hit::Close) close_spawn();
+        else if (h.kind == SpawnMenu::Hit::Tile && h.index < (int)spawn_acts.size()) {
+          auto act = spawn_acts[h.index];
+          logf("spawn: %s", spawn_tiles[h.index].label.c_str());
+          close_spawn();
+          act();
+        }
+        break;
+      default: break;
+    }
+  }
+  void on_char(wchar_t c) {
+    if (!spawn_open) {
+      if (c == L'\t' && visible && !vr) open_spawn();
+      return;
+    }
+    if (c == 27 || c == L'\t') close_spawn();
+    else if (c == L'\b' || (c >= 32 && c < 127)) {
+      spawn.type(char(c));
+      spawn_hover = {};
+    }
+  }
+  // In your hand, at the pointer, to be put down where you click next (the wheel takes it nearer or further).
+  Ray pointer_ray(POINT& local) {
+    if (mouselook || !cursor_in_room(local)) local = middle();
+    return renderer.ray_through(view_cam(), float(local.x), float(local.y));
+  }
+  void hold_panel(int i) {
+    if (i < 0 || i >= (int)room.panels.size()) return;
+    POINT local;
+    Ray r = pointer_ray(local);
+    start_carry(i, r);
+    drag_dyaw = drag_dh = 0;
+    carry_dist = std::clamp(room.panels[i].width * 1.2f, 1.0f, 2.6f);
+    carry(i, r);
+    SetCapture(hwnd);
+    drag_from = local;
+    touch();
+  }
+  void hold_movable(int k) {
+    gather_movables();
+    if (k < 0 || k >= (int)movables.size()) return;
+    POINT local;
+    Ray r = pointer_ray(local);
+    start_carry_movable(k, r);
+    drag_dyaw = drag_dh = 0;
+    carry_dist = std::clamp(carried.panel.width * 1.3f, 1.4f, 4.0f);
+    carry_pose(carried.panel, r);
+    move_movable(carried);
+    SetCapture(hwnd);
+    drag_from = local;
   }
 
   void panel_menu(int i) {
@@ -1088,6 +1267,7 @@ struct App {
 
   void toggle() {
     visible = !visible;
+    close_spawn();
     set_mouselook(false);
     pass->close();
     pass->all_home();
@@ -1759,7 +1939,7 @@ struct App {
     }
     // The keys, while the room has them (click empty space): WASD or the arrows walk; left and right, or Q and
     // E, turn; Shift hurries.
-    if (visible && GetForegroundWindow() == hwnd) {
+    if (visible && GetForegroundWindow() == hwnd && !spawn_open) {
       auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
       float ahead = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
       float side = float(key('D')) - float(key('A'));
@@ -1821,6 +2001,18 @@ struct App {
       draws.push_back(d);
     }
     add_phone(draws, on_phone, false);
+    if (spawn_open) {  // over everything, square to your eyes
+      if (!spawn_view) spawn_view = std::make_unique<SpawnView>(device.get());
+      spawn_board = spawn_panel(view_cam(), renderer.height() ? float(renderer.width()) / float(renderer.height()) : 16.f / 9.f);
+      POINT at;
+      if (drag == Drag::None && cursor_in_room(at)) spawn_hover = spawn_hit(at);
+      PanelDraw d;
+      d.panel = &spawn_board;
+      d.picture = spawn_view->picture(spawn, spawn_tiles, spawn_hover);
+      d.bare = true;
+      d.on_top = true;
+      draws.push_back(d);
+    }
     if (visible) {
       add_extras(draws);
       renderer.draw(view_cam(), draws, agent_beams);
@@ -2133,6 +2325,9 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       }
       if (app && app->pass) app->on_mouse(msg, wp, lp);
+      return 0;
+    case WM_CHAR:
+      if (app) app->on_char(wchar_t(wp));
       return 0;
     case WM_HOTKEY:
       if (app && wp == kHotkeyToggle) app->toggle();

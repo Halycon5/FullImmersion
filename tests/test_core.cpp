@@ -10,6 +10,7 @@
 #include "core/crowd.h"
 #include "core/tasks.h"
 #include "core/hot.h"
+#include "core/spawn.h"
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -862,6 +863,82 @@ static void test_hot() {
   CHECK(a.size() == 2 && a[0] == L"--vr" && a[1] == L"--third-person");
 }
 
+// The spawn menu: categories as first named, a search across them all, tiles and buttons hit where drawn, and
+// the menu hung square in front of your eyes wherever you look.
+static void test_spawn_menu() {
+  std::vector<SpawnTile> tiles;
+  auto add = [&](const char* cat, const char* label, const char* detail) {
+    SpawnTile t;
+    t.category = cat, t.label = label, t.detail = detail;
+    tiles.push_back(t);
+  };
+  add("Windows", "Discord", "discord.exe");
+  add("Things", "The TV", "carry it to a wall");
+  for (int i = 0; i < 30; ++i) add("Windows", ("Window " + std::to_string(i)).c_str(), "x.exe");
+  add("Room", "Back to my desk", "");
+  SpawnMenu m;
+  m.set(tiles);
+  CHECK(m.categories.size() == 3 && m.categories[0] == "Windows" && m.categories[2] == "Room");
+  CHECK(m.columns() >= 4 && m.rows() >= 3);
+  auto w = m.shown(tiles);
+  CHECK(w.size() == 31 && w[0] == 0);
+  // The first tile is where it's drawn.
+  auto r = m.tile_rect(0);
+  auto h = m.hit((r.x + r.w / 2.f) / SpawnMenu::kW, (r.y + r.h / 2.f) / SpawnMenu::kH, tiles);
+  CHECK(h.kind == SpawnMenu::Hit::Tile && h.index == 0);
+  // Scrolled a row: that slot is the next row's first tile.
+  m.wheel(-1, w.size());
+  CHECK(m.scroll == 1);
+  h = m.hit((r.x + r.w / 2.f) / SpawnMenu::kW, (r.y + r.h / 2.f) / SpawnMenu::kH, tiles);
+  CHECK(h.kind == SpawnMenu::Hit::Tile && h.index == w[m.columns()]);
+  m.wheel(-100, w.size());
+  CHECK(m.scroll == m.max_scroll(w.size()) && m.scroll > 0);
+  m.wheel(100, w.size());
+  CHECK(m.scroll == 0);
+  // Categories down the side.
+  auto c = m.category_rect(1);
+  h = m.hit((c.x + 5.f) / SpawnMenu::kW, (c.y + 5.f) / SpawnMenu::kH, tiles);
+  CHECK(h.kind == SpawnMenu::Hit::Category && h.index == 1);
+  m.pick_category(1);
+  CHECK(m.shown(tiles).size() == 1 && m.shown(tiles)[0] == 1);
+  auto x = m.close_rect();
+  CHECK(m.hit((x.x + 2.f) / SpawnMenu::kW, (x.y + 2.f) / SpawnMenu::kH, tiles).kind == SpawnMenu::Hit::Close);
+  CHECK(m.hit(0.5f, 0.999f, tiles).kind == SpawnMenu::Hit::None);
+  // A search looks everywhere, every word.
+  for (char ch : std::string("disc")) m.type(ch);
+  CHECK(m.shown(tiles).size() == 1 && m.shown(tiles)[0] == 0);
+  m.search = "tv wall";
+  CHECK(m.shown(tiles).size() == 1 && m.shown(tiles)[0] == 1);
+  m.type('\b'), m.type('\b'), m.type('\b'), m.type('\b'), m.type('\b');
+  CHECK(m.search == "tv" && m.shown(tiles).size() == 1);
+  // The tiles change: the category you were on is kept by name.
+  m.search.clear();
+  m.pick_category(2);
+  tiles.insert(tiles.begin(), SpawnTile{"Programs", "RZ Engine", "", "RZ", "", 0, false});
+  m.set(tiles);
+  CHECK(m.categories[m.category] == "Room");
+
+  // Hung in front of you, square to your eyes, its middle where you look, wherever that is.
+  for (float pitch : {0.0f, 0.6f, -0.9f}) {
+    Camera cam;
+    cam.pos = {3, 1, -2};
+    cam.yaw = 0.7f, cam.pitch = pitch;
+    Panel p = spawn_panel(cam, 16.f / 9.f);
+    Vec3 f, rr, u;
+    cam.basis(f, rr, u);
+    CHECK(near(dot(p.out(), f * -1.0f), 1.0f, 1e-3f));
+    CHECK(length(p.centre() - (cam.pos + f * 0.8f)) < 1e-3f);
+    Room room;
+    room.panels.push_back(p);
+    auto hit = room.pick({cam.pos, f});
+    CHECK(hit && near(hit->u, 0.5f) && near(hit->v, 0.5f));
+    auto top = room.pick({cam.pos, normalize(f * 0.8f + u * (p.panel_height() * 0.4f))});
+    CHECK(top && top->v < 0.2f);  // up on the menu is up for you
+    float half_h = std::atan(p.panel_height() / 2 / 0.8f);
+    CHECK(half_h < cam.fov_y / 2);  // all of it in view
+  }
+}
+
 int main() {
   test_pick_straight_ahead();
   test_pick_turned_and_nearest();
@@ -891,6 +968,7 @@ int main() {
   test_crowd();
   test_body_busy();
   test_hot();
+  test_spawn_menu();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

@@ -11,7 +11,8 @@ The plan: [FullImmersion: architecture and MVP plan](https://claude.ai/artifact/
 
 | Do | How |
 |---|---|
-| Pin a window | Right-click empty space, then **Pin a window** |
+| Spawn menu | **Tab** (after clicking empty space) or right-click empty space: categories down the side, a search, and tiles for your windows, your screens, the TV, the boards, the shops, every shop's programs and the room's settings. Click a tile and it comes to your hand; click again to put it down (the wheel takes it nearer or further). Esc, Tab or a click outside closes it |
+| Pin a window | Spawn menu, **Windows**, its tile |
 | Use a window | Just point at it: click, scroll, right-click and type as usual |
 | Move a panel | Drag the bar under it |
 | Resize a panel | Scroll on the bar (Shift+scroll: nearer or farther) |
@@ -74,8 +75,8 @@ The pose is `src/core/phone.h` (tested in `fi_tests`); finding and capturing Dis
 the bank and task boards (and any other board), and each shop's board. Grab the handle (click and drag, or the
 trigger or grip in the headset) and carry it; the wheel (or the stick) pushes it away or brings it near; pressed
 against a wall, a table or a ceiling it lies flat on it. Let go and it stays there, next time too (the TV in
-`tv.txt`, boards in the boards folder's `places.json`, shops in `shops.json`). Right-click empty space, **Tidy my
-screens round me**, puts every window panel in neat rows ahead of you.
+`tv.txt`, boards in the boards folder's `places.json`, shops in `shops.json`). The spawn menu's **Room**, **Tidy my
+screens**, puts every window panel in neat rows ahead of you.
 
 **Live editing**: no restart for a change. FullImmersion runs from a copy of itself (in
 `%LOCALAPPDATA%\FullImmersion\run`), so the exe you started can be rebuilt while you're in the room; once the new
@@ -93,7 +94,7 @@ it; the format is at the top of `src/core/shops.h`.
 | Do | How |
 |---|---|
 | Open something | Click its line on a shop's board |
-| Move a shop | Stand where you want it, right-click empty space, **Shops**, **Put ... here** |
+| Move a shop | Spawn menu, **Things**, its tile: it comes to your hand |
 | Change what's sold | **Shops**, **Edit the shop list**: add a line with `name` and `run` (a program, folder, link or script) |
 | Add a script | Drop a `.ps1`, `.bat`, `.cmd`, `.py` or `.js` in `%APPDATA%\FullImmersion\scripts`: it shows on the Script Kiosk |
 

@@ -450,6 +450,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   std::vector<const PanelDraw*> order;
   for (auto& p : panels) order.push_back(&p);
   std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+    if (a->on_top != b->on_top) return b->on_top;
     return length(a->panel->centre() - v.pos) > length(b->panel->centre() - v.pos);
   });
   ctx_->OMSetDepthStencilState(ds_write_.get(), 0);
@@ -457,6 +458,7 @@ void Renderer::draw_view(const View& v, ID3D11RenderTargetView* rtv, UINT w, UIN
   ctx_->VSSetShader(vs_panel_.get(), nullptr, 0);
   ctx_->PSSetShader(ps_panel_.get(), nullptr, 0);
   for (auto* pd : order) {
+    if (pd->on_top) ctx_->OMSetDepthStencilState(ds_off_.get(), 0);
     const Panel& p = *pd->panel;
     Vec3 c = p.centre(), pr = p.right() * (p.width / 2), pu = p.up() * (p.panel_height() / 2);
     put(ItemCB{{c.x, c.y, c.z, 0},
