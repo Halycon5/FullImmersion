@@ -8,7 +8,7 @@ enable_testing()
 
 # fi_core: the room itself (panels, pointing, layouts). No platform, no GPU: builds and tests anywhere.
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
-            src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp
+            src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp src/core/things.cpp
             src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp
             src/core/tasks.cpp src/core/crowd.cpp src/core/hot.cpp
             src/core/spawn.cpp)
@@ -23,6 +23,9 @@ add_test(NAME core COMMAND fi_tests)
 add_executable(fi_shop_tests tests/test_shops.cpp)
 target_link_libraries(fi_shop_tests PRIVATE fi_core)
 add_test(NAME shops COMMAND fi_shop_tests)
+add_executable(fi_thing_tests tests/test_things.cpp)
+target_link_libraries(fi_thing_tests PRIVATE fi_core)
+add_test(NAME things COMMAND fi_thing_tests)
 # A sophont read, worn and walked (needs RZ Engine's avatars: FI_RZ_AVATAR=<its avatars\rzcore>; skipped without).
 add_executable(sophont_check tests/sophont_check.cpp)
 target_link_libraries(sophont_check PRIVATE fi_core)
@@ -94,6 +97,8 @@ add_executable(FullImmersion WIN32
   src/app/live_overlay.cpp
   src/app/phone_screen.cpp
   src/app/shops_app.cpp
+  src/app/launch.cpp
+  src/app/things_app.cpp
   src/app/boards_view.cpp
   src/app/tv.cpp
   src/app/live_edit.cpp
