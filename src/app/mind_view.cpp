@@ -363,14 +363,14 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
   labels_.reserve(map_.stars.size() + 1);
   for (size_t i = 0; i < map_.stars.size(); ++i) {
     const Star& s = map_.stars[i];
-    bool near = int(i) == hovered_ || int(i) == chosen_;
+    bool close_by = int(i) == hovered_ || int(i) == chosen_;
     std::wstring body = std::wstring(status_label(s.status)) + L" " + kind_label(s.kind);
     if (!s.note.empty()) body += L"  ·  " + w(s.note);
-    if (near && !s.open.empty()) body += L"\nDouble-click: " + w(s.open);
+    if (close_by && !s.open.empty()) body += L"\nDouble-click: " + w(s.open);
     Panel p;
     p.exe = "mind";
     p.width = s.kind == StarKind::Goal ? 4.4f : s.kind == StarKind::Project ? 3.8f : s.kind == StarKind::Idea ? 2.4f : 2.9f;
-    if (near) p.width *= 1.15f;
+    if (close_by) p.width *= 1.15f;
     auto* pic = cards.get(w(s.title), body, status_srgb(s.status), p.aspect);
     float r_ = star_radius(s.kind);
     Vec3 centre = s.core() - up * (r_ * 1.15f + 0.25f + p.panel_height() / 2);
