@@ -119,7 +119,8 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
   HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
   HGDIOBJ old = SelectObject(dc, bmp);
   SetBkMode(dc, TRANSPARENT);
-  HFONT big = font(34, FW_SEMIBOLD), mid = font(24, FW_SEMIBOLD), little = font(19, FW_NORMAL), glyph = font(46, FW_BOLD);
+  HFONT big = font(34, FW_SEMIBOLD), mid = font(24, FW_SEMIBOLD), name = font(20, FW_SEMIBOLD), little = font(18, FW_NORMAL),
+        glyph = font(36, FW_BOLD);
 
   RECT all{0, 0, W, H};
   HBRUSH back = CreateSolidBrush(kBack);
@@ -134,14 +135,14 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
   bool searching = menu.search.find_first_not_of(' ') != std::string::npos;
   for (int i = 0; i < (int)menu.categories.size(); ++i) {
     auto r = menu.category_rect(i);
-    if (r.y + r.h > H - 120) break;
+    if (r.y + r.h > H - 150) break;
     bool on = i == menu.category && !searching, lit = hover.kind == SpawnMenu::Hit::Category && hover.index == i;
     if (on || lit) fill(dc, r, on ? mix(kSide, kAccent, 0.55f) : mix(kSide, kAccent, 0.22f), 12);
     text(dc, widen(menu.categories[i]), {r.x + 16, r.y, r.x + r.w - 8, r.y + r.h}, mid, on ? RGB(255, 255, 255) : kText,
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
   }
   text(dc, L"Click a tile and it comes to your hand: click again to put it down. Type to search. Esc or Tab closes.",
-       {SpawnMenu::kPad, H - 118, SpawnMenu::kSide - SpawnMenu::kPad, H - SpawnMenu::kPad}, little, kDim, DT_WORDBREAK);
+       {SpawnMenu::kPad, H - 146, SpawnMenu::kSide - SpawnMenu::kPad, H - 10}, little, kDim, DT_WORDBREAK);
 
   // The search box and the buttons.
   auto sr = menu.search_rect();
@@ -172,19 +173,20 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
     COLORREF tone = rgb_of(t.rgb);
     fill(dc, r, mix(RGB(34, 28, 48), tone, lit ? 0.42f : 0.2f));
     if (lit || t.on) outline(dc, r, t.on ? RGB(255, 255, 255) : tone, lit ? 3 : 2);
-    int cx = r.x + r.w / 2, iy = r.y + 16;
+    int cx = r.x + r.w / 2, iy = r.y + 12;
     if (HICON i = icon_of(t.icon)) {
-      DrawIconEx(dc, cx - 32, iy, i, 64, 64, 0, nullptr, DI_NORMAL);
+      DrawIconEx(dc, cx - 28, iy, i, 56, 56, 0, nullptr, DI_NORMAL);
     } else {
-      fill(dc, {cx - 34, iy - 2, 68, 68}, mix(RGB(34, 28, 48), tone, 0.75f), 34);
+      fill(dc, {cx - 30, iy - 1, 60, 60}, mix(RGB(34, 28, 48), tone, 0.75f), 30);
       std::wstring g = widen(t.glyph.empty() ? t.label.substr(0, 1) : t.glyph);
-      text(dc, g, {cx - 34, iy - 2, cx + 34, iy + 66}, glyph, RGB(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+      text(dc, g, {cx - 30, iy - 1, cx + 30, iy + 59}, glyph, RGB(255, 255, 255), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
     if (t.on) text(dc, L"✔", {r.x + r.w - 36, r.y + 6, r.x + r.w - 6, r.y + 36}, mid, RGB(255, 255, 255), DT_SINGLELINE);
-    text(dc, widen(t.label), {r.x + 10, iy + 72, r.x + r.w - 10, iy + 72 + 52}, mid, kText,
+    // The name on up to two lines, the detail on one under it.
+    text(dc, widen(t.label), {r.x + 8, iy + 64, r.x + r.w - 8, iy + 64 + 56}, name, kText,
          DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL);
     if (!t.detail.empty())
-      text(dc, widen(t.detail), {r.x + 10, r.y + r.h - 28, r.x + r.w - 10, r.y + r.h - 6}, little, kDim,
+      text(dc, widen(t.detail), {r.x + 8, r.y + r.h - 25, r.x + r.w - 8, r.y + r.h - 3}, little, kDim,
            DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
   if (more > 0) {  // where you are in a long list
@@ -223,7 +225,7 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
   }
   SelectObject(dc, old);
   DeleteObject(bmp);
-  for (HFONT f : {big, mid, little, glyph}) DeleteObject(f);
+  for (HFONT f : {big, mid, name, little, glyph}) DeleteObject(f);
   DeleteDC(dc);
   return srv_.get();
 }
