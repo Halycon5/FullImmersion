@@ -3,6 +3,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
+#include <algorithm>
 #include <chrono>
 
 namespace fi {
@@ -16,6 +17,44 @@ MediaWatch::~MediaWatch() {
   stop_ = true;
   if (thread_.joinable()) thread_.join();
 }
+
+void MediaWatch::send(const std::string& app, MediaCommand c, double seconds) {
+  std::lock_guard<std::mutex> lock(mu_);
+  orders_.push_back({app, c, seconds});
+}
+
+namespace {
+
+double seconds_of(winrt::Windows::Foundation::TimeSpan t) { return double(t.count()) / 1e7; }
+
+// One order to the session it's for. Back and Ahead go from where it is now.
+void carry_out(GlobalSystemMediaTransportControlsSession const& s, MediaCommand c, double seconds) {
+  switch (c) {
+    case MediaCommand::TogglePlay: s.TryTogglePlayPauseAsync().get(); break;
+    case MediaCommand::Stop:
+      // Browsers don't stop, only pause: then pausing is the nearest thing.
+      if (!s.TryStopAsync().get()) s.TryPauseAsync().get();
+      break;
+    case MediaCommand::Next: s.TrySkipNextAsync().get(); break;
+    case MediaCommand::Previous: s.TrySkipPreviousAsync().get(); break;
+    case MediaCommand::Back:
+    case MediaCommand::Ahead:
+    case MediaCommand::SeekTo: {
+      auto tl = s.GetTimelineProperties();
+      double now = seconds_of(tl.Position());
+      if (s.GetPlaybackInfo().PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        now += std::chrono::duration<double>(winrt::clock::now() - tl.LastUpdatedTime()).count();
+      double to = c == MediaCommand::SeekTo ? seconds : now + (c == MediaCommand::Ahead ? kSkipSeconds : -kSkipSeconds);
+      double end = seconds_of(tl.EndTime());
+      if (end > 0) to = std::min(to, end - 1);
+      to = std::max(0.0, to);
+      s.TryChangePlaybackPositionAsync(int64_t(to * 1e7)).get();
+      break;
+    }
+  }
+}
+
+}  // namespace
 
 std::vector<MediaSession> MediaWatch::sessions() const {
   std::lock_guard<std::mutex> lock(mu_);
@@ -32,6 +71,21 @@ void MediaWatch::run() {
     return;
   }
   while (!stop_) {
+    std::vector<Order> orders;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      orders.swap(orders_);
+    }
+    for (auto& o : orders) {
+      try {
+        for (auto const& s : manager.GetSessions())
+          if (narrow(s.SourceAppUserModelId()) == o.app) {
+            carry_out(s, o.command, o.seconds);
+            break;
+          }
+      } catch (...) {  // gone, or it said no
+      }
+    }
     std::vector<MediaSession> now;
     try {
       for (auto const& s : manager.GetSessions()) {
@@ -57,6 +111,15 @@ void MediaWatch::run() {
               default: break;
             }
           }
+          auto tl = s.GetTimelineProperties();
+          double end = seconds_of(tl.EndTime()) - seconds_of(tl.StartTime());
+          if (end > 0) {
+            m.duration = end;
+            m.position = seconds_of(tl.Position()) - seconds_of(tl.StartTime());
+            if (m.status == MediaSession::Status::Playing)  // it said where it was when it last said
+              m.position += std::chrono::duration<double>(winrt::clock::now() - tl.LastUpdatedTime()).count();
+            m.position = std::clamp(m.position, 0.0, end);
+          }
           auto props = s.TryGetMediaPropertiesAsync().get();
           m.title = narrow(props.Title());
           m.artist = narrow(props.Artist());
@@ -75,7 +138,12 @@ void MediaWatch::run() {
       std::lock_guard<std::mutex> lock(mu_);
       sessions_ = std::move(now);
     }
-    for (int i = 0; i < 10 && !stop_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // A second between reads, or less when an order comes (then read again at once, to show what it did).
+    for (int i = 0; i < 10 && !stop_; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::lock_guard<std::mutex> lock(mu_);
+      if (!orders_.empty()) break;
+    }
   }
 }
 

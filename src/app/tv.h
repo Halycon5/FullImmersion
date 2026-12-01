@@ -35,10 +35,17 @@ class Tv {
   void add_draws(std::vector<PanelDraw>& draws) const;
   std::string showing() const;  // "Chrome: <title>" or "" (for the log, and agents)
 
+  // The remote under the TV: play/pause, stop, back and ahead 10 s, previous, next, and a bar to seek on, for
+  // what's on the TV or else whatever plays (music too). Click it with the mouse or a controller from anywhere.
+  bool click(const Ray& r);   // true if the ray is on the remote (and a button there was pressed)
+  void hover(const Ray* r);   // lights the button the pointer is on; null: none
+
  private:
   void watch(HWND w);
   void read_motion();
   void save() const;
+  std::optional<RemoteHit> remote_at(const Ray& r) const;
+  void draw_remote();  // its picture, again if anything on it changed
 
   winrt::com_ptr<ID3D11Device> device_;
   winrt::com_ptr<ID3D11DeviceContext> ctx_;
@@ -62,6 +69,17 @@ class Tv {
   double motion_at_ = 0, crop_at_ = 0;
   UvRect crop_, candidate_;
   bool fullscreen_ = false;
+
+  // The remote.
+  Panel remote_;
+  bool remote_shown_ = false;
+  std::string remote_app_;      // the session it drives
+  MediaSession remote_now_;     // as last read
+  double remote_read_at_ = 0;   // when (its position runs on from then while playing)
+  RemoteHit::Part hovered_ = RemoteHit::Part::None;
+  winrt::com_ptr<ID3D11Texture2D> remote_tex_;
+  winrt::com_ptr<ID3D11ShaderResourceView> remote_srv_;
+  std::string remote_drawn_;    // what its picture shows now
 };
 
 }  // namespace fi

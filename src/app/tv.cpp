@@ -95,6 +95,15 @@ void Tv::update(HWND own) {
     checked_at_ = now;
     auto sessions = media_.sessions();
     int i = pick_session(sessions, app_);
+    {  // the remote: what's on the TV, else whatever plays
+      int k = pick_remote_session(sessions, i >= 0 ? sessions[i].app : "", remote_app_);
+      remote_shown_ = k >= 0;
+      if (k >= 0) {
+        remote_now_ = sessions[k];
+        remote_app_ = remote_now_.app;
+        remote_read_at_ = now;
+      }
+    }
     HWND w = nullptr;
     if (i >= 0) {
       std::vector<OpenWindow> open;
@@ -157,6 +166,164 @@ void Tv::update(HWND own) {
   TvSpot s = *spot_;
   if (aspect > 9.0f / 16) s.width = spot_->width * (9.0f / 16) / aspect;  // a tall picture: as high, narrower
   tv_panels(s, aspect, frame_, screen_, stand_);
+  // The remote hangs just under the frame, half its width, as far out as the screen.
+  remote_ = screen_;
+  remote_.exe = "tv remote";
+  remote_.width = std::clamp(frame_.width * 0.5f, 0.6f, 1.6f);
+  remote_.aspect = float(kRemoteH) / float(kRemoteW);
+  float below = frame_.panel_height() / 2 + 0.05f + remote_.panel_height() / 2;
+  remote_.set_pose(screen_.centre() - Vec3{0, below, 0}, spot_->out);
+  if (remote_shown_) draw_remote();
+}
+
+std::optional<RemoteHit> Tv::remote_at(const Ray& r) const {
+  if (!spot_ || !remote_shown_) return std::nullopt;
+  Room one;
+  one.panels.push_back(remote_);
+  auto h = one.pick(r);
+  if (!h) return std::nullopt;
+  return remote_hit(h->u, h->v);
+}
+
+void Tv::hover(const Ray* r) {
+  auto h = r ? remote_at(*r) : std::nullopt;
+  hovered_ = h ? h->part : RemoteHit::Part::None;
+}
+
+bool Tv::click(const Ray& r) {
+  auto h = remote_at(r);
+  if (!h) return false;
+  using P = RemoteHit::Part;
+  const char* what = nullptr;
+  switch (h->part) {
+    case P::TogglePlay:
+      media_.send(remote_app_, MediaCommand::TogglePlay);
+      // Shown at once; the next read says if it took.
+      remote_now_.status = remote_now_.status == MediaSession::Status::Playing ? MediaSession::Status::Paused
+                                                                               : MediaSession::Status::Playing;
+      remote_read_at_ = now_ms();
+      what = "play/pause";
+      break;
+    case P::Stop: media_.send(remote_app_, MediaCommand::Stop), what = "stop"; break;
+    case P::Next: media_.send(remote_app_, MediaCommand::Next), what = "next"; break;
+    case P::Previous: media_.send(remote_app_, MediaCommand::Previous), what = "previous"; break;
+    case P::Back: media_.send(remote_app_, MediaCommand::Back), what = "back 10 s"; break;
+    case P::Ahead: media_.send(remote_app_, MediaCommand::Ahead), what = "ahead 10 s"; break;
+    case P::Progress:
+      if (remote_now_.duration > 0) {
+        media_.send(remote_app_, MediaCommand::SeekTo, h->fraction * remote_now_.duration);
+        what = "seek";
+      }
+      break;
+    case P::None: break;
+  }
+  if (what) log_(std::string("TV remote: ") + what + " (" + remote_app_ + ")");
+  return true;
+}
+
+void Tv::draw_remote() {
+  const MediaSession& m = remote_now_;
+  bool playing = m.status == MediaSession::Status::Playing;
+  double pos = m.position;
+  if (pos >= 0 && playing) pos += (now_ms() - remote_read_at_) / 1000.0;
+  if (m.duration > 0) pos = std::min(pos, m.duration);
+  std::string title = m.title.empty() ? exe_hint(m.app) : m.title;
+  if (!m.artist.empty()) title += "  \xC2\xB7  " + m.artist;  // a middle dot
+  std::string times = m.duration > 0 && pos >= 0 ? media_clock_text(pos) + " / " + media_clock_text(m.duration) : "";
+  std::string key = title + "|" + times + "|" + (playing ? "1" : "0") + "|" + std::to_string(int(hovered_)) + "|" +
+                    std::to_string(m.duration > 0 ? int(pos * 4) : -1);  // the bar moves in quarter seconds
+  if (key == remote_drawn_ && remote_srv_) return;
+  remote_drawn_ = key;
+
+  const int W = kRemoteW, H = kRemoteH;
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+  bi.bmiHeader.biWidth = W;
+  bi.bmiHeader.biHeight = -H;  // top row first
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  void* bits = nullptr;
+  HDC dc = CreateCompatibleDC(nullptr);
+  HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!bmp) {
+    DeleteDC(dc);
+    return;
+  }
+  HGDIOBJ old = SelectObject(dc, bmp);
+  auto fill = [&](int x0, int y0, int x1, int y1, COLORREF c) {
+    RECT r{x0, y0, x1, y1};
+    HBRUSH b = CreateSolidBrush(c);
+    FillRect(dc, &r, b);
+    DeleteObject(b);
+  };
+  fill(0, 0, W, H, RGB(18, 14, 26));
+  fill(0, 0, W, 4, RGB(192, 140, 255));  // a neon edge along the top
+  SetBkMode(dc, TRANSPARENT);
+  HFONT bold = CreateFontW(-40, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+  HFONT subfont = CreateFontW(-32, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+  HFONT icons = CreateFontW(-58, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                            L"Segoe MDL2 Assets");
+  // The title, and the time on the right.
+  SelectObject(dc, subfont);
+  std::wstring wt = widen(times);
+  RECT tr{40, 18, W - 40, 72};
+  SetTextColor(dc, RGB(190, 180, 210));
+  DrawTextW(dc, wt.c_str(), -1, &tr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  SIZE ts{};
+  GetTextExtentPoint32W(dc, wt.c_str(), int(wt.size()), &ts);
+  SelectObject(dc, bold);
+  std::wstring wtitle = widen(title);
+  RECT nr{40, 14, W - 40 - (wt.empty() ? 0 : ts.cx + 30), 74};
+  SetTextColor(dc, RGB(240, 235, 250));
+  DrawTextW(dc, wtitle.c_str(), -1, &nr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+  // The bar.
+  int bx0, by0, bx1, by1;
+  remote_bar_rect(bx0, by0, bx1, by1);
+  int my = (by0 + by1) / 2;
+  fill(bx0, my - 3, bx1, my + 3, RGB(60, 50, 80));
+  if (m.duration > 0 && pos >= 0) {
+    int at = bx0 + int(double(bx1 - bx0) * pos / m.duration);
+    fill(bx0, my - 3, at, my + 3, RGB(192, 140, 255));
+    fill(at - 7, my - 7, at + 7, my + 7, hovered_ == RemoteHit::Part::Progress ? RGB(255, 255, 255) : RGB(225, 200, 255));
+  }
+  // The buttons: previous, back 10, play/pause, stop, ahead 10, next.
+  const wchar_t* glyphs[6] = {L"\xE892", L"\xEB9E", playing ? L"\xE769" : L"\xE768", L"\xE71A", L"\xEB9D", L"\xE893"};
+  SelectObject(dc, icons);
+  for (int i = 0; i < 6; ++i) {
+    int x0, y0, x1, y1;
+    remote_button_rect(i, x0, y0, x1, y1);
+    bool lit = int(hovered_) == i + 1;
+    fill(x0, y0, x1, y1, lit ? RGB(70, 52, 104) : RGB(32, 26, 44));
+    RECT r{x0, y0, x1, y1};
+    SetTextColor(dc, lit ? RGB(255, 255, 255) : i == 2 ? RGB(205, 165, 255) : RGB(200, 190, 220));
+    DrawTextW(dc, glyphs[i], -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  }
+  GdiFlush();
+  std::vector<uint32_t> px(static_cast<uint32_t*>(bits), static_cast<uint32_t*>(bits) + size_t(W) * H);
+  for (auto& p : px) p |= 0xff000000u;  // GDI leaves alpha at 0
+  SelectObject(dc, old);
+  DeleteObject(bmp);
+  DeleteObject(bold);
+  DeleteObject(subfont);
+  DeleteObject(icons);
+  DeleteDC(dc);
+
+  if (!remote_tex_) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = W, td.Height = H, td.MipLevels = 1, td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, remote_tex_.put()))) return;
+    D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
+    vd.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;  // GDI's colours are sRGB
+    vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    vd.Texture2D.MipLevels = 1;
+    if (FAILED(device_->CreateShaderResourceView(remote_tex_.get(), &vd, remote_srv_.put()))) {
+      remote_tex_ = nullptr;
+      return;
+    }
+  }
+  ctx_->UpdateSubresource(remote_tex_.get(), 0, nullptr, px.data(), W * 4, 0);
 }
 
 void Tv::read_motion() {
@@ -215,6 +382,13 @@ void Tv::add_draws(std::vector<PanelDraw>& draws) const {
   s.picture = cap_ && cap_->texture() ? cap_->srv(true) : nullptr;  // none: the TV is off, a dark screen
   s.uv[0] = crop_.u0, s.uv[1] = crop_.v0, s.uv[2] = crop_.u1, s.uv[3] = crop_.v1;
   draws.push_back(s);
+  if (remote_shown_ && remote_srv_) {
+    PanelDraw r;
+    r.panel = &remote_;
+    r.bare = true;
+    r.picture = remote_srv_.get();
+    draws.push_back(r);
+  }
 }
 
 }  // namespace fi
