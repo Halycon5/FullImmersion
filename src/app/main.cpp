@@ -45,6 +45,8 @@
 #include "app/phone_screen.h"
 #include "app/renderer.h"
 #include "app/shops_app.h"
+#include "app/things_app.h"
+#include <commdlg.h>
 #include "app/tv.h"
 #include "app/xr.h"
 #include "core/map.h"
@@ -81,6 +83,8 @@ constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmall
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
 constexpr UINT kMenuShopEdit = 1990, kMenuShopScripts = 1991, kMenuShopHere = 2000;  // + the shop
+constexpr UINT kMenuThingAdd = 2500, kMenuThingEdit = 2501, kMenuThingOpen = 2510, kMenuThingFace = 2511,
+               kMenuThingBigger = 2512, kMenuThingSmaller = 2513, kMenuThingRemove = 2514;
 
 std::wstring data_dir() {
   // FI_DATA_DIR: another folder for the layout, log and door (a test copy beside Milk's own).
@@ -112,7 +116,7 @@ void logf(const char* fmt, ...) {
   fflush(g_log);
 }
 
-enum class Drag { None, Look, Move, Walk };
+enum class Drag { None, Look, Move, Walk, Press };  // Press: on a thing, a click (open) or a drag (carry)
 
 // Where (u, v) of a window is its title bar: the window says, as it would to the mouse. Asked with a short
 // timeout, so a hung window only ever answers "no".
@@ -174,7 +178,7 @@ struct App {
   // The things standing in the city that you can carry too (the TV, the boards, the shops' boards): each by a
   // handle under it, as a panel is. Gathered each frame from their owners, who move them and keep where.
   struct Movable {
-    enum class Kind { Tv, Board, Shop } kind = Kind::Tv;
+    enum class Kind { Tv, Board, Shop, Thing } kind = Kind::Tv;
     std::string id;  // a board's
     int index = -1;  // a shop's
     Panel panel;
@@ -244,6 +248,8 @@ struct App {
 
   // --- shops ---
   std::unique_ptr<ShopFront> shops;
+  std::unique_ptr<ThingFront> things;  // programs and scripts as cases in the world
+  int press_thing = -1;                // Drag::Press: the thing pressed on
   bool map_on = false;  // RP_City8 is loaded, placed round the desk like this
   Vec3 map_spawn;
   float map_spawn_yaw = 0;
@@ -264,6 +270,7 @@ struct App {
     std::optional<Hit> hit;
     std::optional<Hit> phone_hit;  // on the phone's screen instead
     std::optional<ShopHit> shop;  // a shop's board this hand points at, nearer than any panel
+    std::optional<ThingHit> thing;  // ... or a thing (a program's case)
   } hands[2];
   int mouse_hand = 1;  // the hand the cursor follows: the last one to click (the right to begin with)
   Pose head;
@@ -499,6 +506,19 @@ struct App {
       }
     }
 
+    if (drag == Drag::Press) {  // on a thing: a click opens it, a drag carries it
+      if (msg == WM_MOUSEMOVE && (std::abs(local.x - drag_from.x) > 5 || std::abs(local.y - drag_from.y) > 5)) {
+        int mi = movable_of_thing(press_thing);
+        if (mi >= 0) start_carry_movable(mi, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+        else drag = Drag::None, ReleaseCapture();
+      } else if (msg == WM_LBUTTONUP) {
+        drag = Drag::None;
+        ReleaseCapture();
+        if (things) things->open(press_thing);
+        return;
+      }
+      if (drag == Drag::Press) return;
+    }
     if (drag != Drag::None) {
       if (msg == WM_MOUSEMOVE) {
         if (drag == Drag::Look) {
@@ -569,6 +589,27 @@ struct App {
       return;
     }
     auto hit = pick_at(local);
+    if (auto th = thing_at(local); th && (!hit || th->t < hit->t)) {  // a thing: press to open or carry it
+      auto s = shop_at(local);
+      if (!s || th->t < s->t) {
+        if (msg == WM_MOUSEMOVE && pass->target() && GetCapture() == nullptr) pass->close();
+        if (msg == WM_LBUTTONDOWN) {
+          pass->close();
+          take_keys();
+          SetCapture(hwnd);
+          drag_from = local;
+          drag = Drag::Press;
+          press_thing = th->thing;
+          return;
+        }
+        if (msg == WM_RBUTTONUP) {
+          thing_menu(th->thing);
+          return;
+        }
+        if (msg != WM_MOUSEWHEEL) return;
+        hit.reset();
+      }
+    }
     if (auto s = shop_at(local); s && (!hit || s->t < hit->t)) {  // a shop's board, in front of any panel
       if (s->row >= 0 && msg == WM_LBUTTONDOWN) {
         pass->close();
@@ -667,6 +708,7 @@ struct App {
         scene_floor = 1e9f;
         map_on = false;
         if (shops) shops->place(false, {}, 0, floor);
+        if (things) things->place(false, {}, 0, floor);
         logf("scene none");
         place_npc_spots(floor);
       }
@@ -684,6 +726,7 @@ struct App {
     scene_floor = floor;
     map_on = map;
     if (shops) shops->place(map_on, map_spawn, map_spawn_yaw, floor);
+    if (things) things->place(map_on, map_spawn, map_spawn_yaw, floor);
     int missing = renderer.set_scene(&scene, asset_dir);
     logf("scene %s: %zu triangles, %zu batches, %zu lights, %d textures missing (from \"%s\")",
          map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
@@ -856,13 +899,24 @@ struct App {
     if (shops)
       for (int k = 0; k < (int)shops->shops().size(); ++k)
         if (const Panel* p = shops->board_panel(k)) movables.push_back({Movable::Kind::Shop, "", k, *p});
+    if (things)  // carried by the case itself, not a handle (see Drag::Press)
+      for (int k = 0; k < (int)things->things().size(); ++k)
+        if (const Panel* p = things->front_panel(k)) movables.push_back({Movable::Kind::Thing, "", k, *p});
+  }
+  int movable_of_thing(int k) const {
+    for (int i = 0; i < (int)movables.size(); ++i)
+      if (movables[i].kind == Movable::Kind::Thing && movables[i].index == k) return i;
+    return -1;
   }
   // The handle a ray is on, and how far along: (index into movables, t).
   std::optional<std::pair<int, float>> movable_handle(const Ray& r) const {
-    Room things;
-    for (auto& m : movables) things.panels.push_back(m.panel);
-    auto h = things.pick(r);
-    if (h && h->handle) return std::make_pair(h->panel, h->t);
+    Room handles;
+    for (auto& m : movables) {
+      handles.panels.push_back(m.panel);
+      if (m.kind == Movable::Kind::Thing) handles.panels.back().width = 0;  // no handle: never picked
+    }
+    auto h = handles.pick(r);
+    if (h && h->handle && movables[h->panel].kind != Movable::Kind::Thing) return std::make_pair(h->panel, h->t);
     return std::nullopt;
   }
   void start_carry_movable(int k, const Ray& ray) {
@@ -885,6 +939,7 @@ struct App {
       case Movable::Kind::Tv: if (tv) tv->move_live(c, o); break;
       case Movable::Kind::Board: boards.move_live(m.id, c, o); break;
       case Movable::Kind::Shop: if (shops) shops->move_live(m.index, c, o); break;
+      case Movable::Kind::Thing: if (things) things->move_live(m.index, c, o, vr ? head.position : room.camera.pos); break;
     }
   }
   void let_go_movable(const Movable& m) {
@@ -892,8 +947,10 @@ struct App {
       case Movable::Kind::Tv: if (tv) tv->let_go(); break;
       case Movable::Kind::Board: boards.let_go(m.id); break;
       case Movable::Kind::Shop: if (shops) shops->let_go(m.index); break;
+      case Movable::Kind::Thing: if (things) things->let_go(m.index); break;
     }
-    logf("moved %s", m.kind == Movable::Kind::Tv ? "the TV" : m.kind == Movable::Kind::Board ? m.id.c_str() : "a shop");
+    logf("moved %s", m.kind == Movable::Kind::Tv ? "the TV" : m.kind == Movable::Kind::Board ? m.id.c_str()
+                     : m.kind == Movable::Kind::Shop ? "a shop" : "a thing");
   }
 
   // A carried panel pushed against a wall, a table or a ceiling lies flat on it; brought up to another panel's
@@ -951,6 +1008,10 @@ struct App {
     AppendMenuW(shopm, MF_STRING, kMenuShopEdit, L"Edit the shop list (shops.json)");
     AppendMenuW(shopm, MF_STRING, kMenuShopScripts, L"Open the scripts folder");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)shopm, L"Shops");
+    HMENU thingm = CreatePopupMenu();
+    AppendMenuW(thingm, MF_STRING, kMenuThingAdd, L"Put a program here...\t(or drop files on the room)");
+    AppendMenuW(thingm, MF_STRING, kMenuThingEdit, L"Edit the list (things.json)");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)thingm, L"Things");
     if (tv && tv->can_hang()) AppendMenuW(m, MF_STRING, kMenuTv, L"Put the TV here (a wall or the floor)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     HMENU livem = CreatePopupMenu();
@@ -985,6 +1046,10 @@ struct App {
                       place_here(feet, room.camera.yaw, shops->map(), shops->spawn(), shops->spawn_yaw(), shops->floor_y()));
     } else if (cmd == kMenuShopEdit && shops) {
       ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + shops->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+    } else if (cmd == kMenuThingAdd) {
+      pick_thing_file();
+    } else if (cmd == kMenuThingEdit && things) {
+      ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + things->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
     } else if (cmd == kMenuShopScripts && shops) {
       std::wstring d = shops->path().substr(0, shops->path().find_last_of(L'\\')) + L"\\scripts";
       CreateDirectoryW(d.c_str(), nullptr);
@@ -1159,6 +1224,16 @@ struct App {
     };
     shops->refresh(now_ms());
     shops->place(map_on, map_spawn, map_spawn_yaw, renderer.has_scene() ? scene_floor : floor_here());
+    things = std::make_unique<ThingFront>(device.get(), dir);
+    things->open_windows = [this] { return open_windows(); };
+    things->pin = [this](const OpenWindow& w) { return headless ? -1 : pin(w); };
+    things->log = [](const std::string& s) { logf("%s", s.c_str()); };
+    things->ground = [this](float x, float z, float top, float depth, float& y) {
+      return !collider.empty() && collider.ground(x, z, top, depth, y);
+    };
+    things->starters = starter_things();
+    things->place(map_on, map_spawn, map_spawn_yaw, renderer.has_scene() ? scene_floor : floor_here());
+    things->refresh(now_ms());
     std::string err;
     if (door.open(dir, err)) logf("agents' door open on 127.0.0.1:%d", door.port());
     else logf("agents' door didn't open: %s", err.c_str());
@@ -1169,9 +1244,11 @@ struct App {
     if (tv) tv->update(hwnd);
     double now = now_ms();
     if (shops) shops->tick(now);
+    if (things) things->tick(now);
     door.serve([&](const AgentRequest& req) {
       if (req.method == "GET" && req.path == "/look") return look(req);
       if (req.method == "GET" && req.path == "/shops" && shops) return AgentReply{200, "application/json", shops->json()};
+      if (req.method == "GET" && req.path == "/things" && things) return AgentReply{200, "application/json", things->json()};
       if (auto r = boards.handle(req)) return *r;
       if (AgentReply nr; npcs.handle(req, now, milk_feet(), nr)) {
         if (nr.status == 200 && req.method == "POST") logf("agent %s: %s %s", req.agent.c_str(), req.path.c_str(), req.body.substr(0, 200).c_str());
@@ -1256,10 +1333,12 @@ struct App {
       draws.push_back(d);
     }
     if (shops) shops->add_draws(draws);
+    if (things) things->add_draws(draws);
     if (tv) tv->add_draws(draws);
     // The handles of the things you can carry (just the handle: their pictures are drawn above).
     gather_movables();
     for (int k = 0; k < (int)movables.size(); ++k) {
+      if (movables[k].kind == Movable::Kind::Thing) continue;  // a case is carried by itself
       PanelDraw d;
       d.panel = &movables[k].panel;
       d.picture_elsewhere = true;
@@ -1267,6 +1346,103 @@ struct App {
                          std::any_of(std::begin(hands), std::end(hands), [&](auto& h) { return h.grab_movable == k; });
       d.grabbed = k == drag_movable;
       draws.push_back(d);
+    }
+  }
+  std::optional<ThingHit> thing_at(POINT local) {
+    if (!things) return std::nullopt;
+    return things->pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+  }
+  // A thing put in the world: a file you picked or dropped, in front of you on what's there. Several side by side.
+  void put_things(const std::vector<std::wstring>& files) {
+    if (!things) return;
+    Vec3 eye = vr ? head.position : room.camera.pos;
+    float yaw = room.camera.yaw;
+    Vec3 right{std::cos(yaw), 0, std::sin(yaw)};
+    for (size_t i = 0; i < files.size(); ++i) {
+      Vec3 at = things->spot_ahead(eye + right * ((float(i) - float(files.size() - 1) / 2) * 0.4f), yaw, 1.1f);
+      things->add(thing_for_file(narrow(files[i])), at, eye - at);
+    }
+  }
+  // The first things.json: the programs Milk is making, found where they live on her PC (the first that exists
+  // of each). They start on whatever is in front of the desk.
+  static std::vector<Thing> starter_things() {
+    struct Want {
+      const char* name;
+      const char* note;
+      uint32_t colour;
+      std::vector<const char*> paths;
+    };
+    const Want wants[] = {
+        {"Prism Launcher", "Minecraft", 0x3FA34D,
+         {"%LOCALAPPDATA%\\Programs\\PrismLauncher\\prismlauncher.exe", "C:\\Program Files\\PrismLauncher\\prismlauncher.exe",
+          "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Prism Launcher.lnk"}},
+        {"RZ Engine", "Resonance Zero", 0x8C6CFF, {}},
+    };
+    std::vector<Thing> out;
+    for (auto& w : wants) {
+      for (const char* path : w.paths) {
+        if (GetFileAttributesW(expand_vars(path).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        Thing t;
+        t.item.name = w.name;
+        t.item.note = w.note;
+        t.item.run = path;
+        t.colour = w.colour;
+        t.settle = true;  // written without a place: it starts in the row in front of the desk
+        out.push_back(t);
+        break;
+      }
+    }
+    return out;
+  }
+  void pick_thing_file() {
+    wchar_t file[4096] = L"";
+    OPENFILENAMEW ofn{sizeof ofn};
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = L"Programs and scripts\0*.exe;*.bat;*.cmd;*.ps1;*.py;*.js;*.lnk;*.url\0Anything\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = 4096;
+    ofn.lpstrTitle = L"Put a program in the world";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NODEREFERENCELINKS | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) return;
+    // One file: its path. Several: the folder, then each name, each ending in a nul.
+    std::vector<std::wstring> files;
+    std::wstring first = file;
+    const wchar_t* p = file + first.size() + 1;
+    if (!*p) files.push_back(first);
+    for (; *p; p += wcslen(p) + 1) files.push_back(first + L"\\" + p);
+    put_things(files);
+  }
+  void drop_files(HDROP drop) {
+    std::vector<std::wstring> files;
+    UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+    for (UINT i = 0; i < n && i < 24; ++i) {
+      wchar_t f[MAX_PATH * 4];
+      if (DragQueryFileW(drop, i, f, UINT(std::size(f)))) files.push_back(f);
+    }
+    DragFinish(drop);
+    logf("%zu files dropped on the room", files.size());
+    put_things(files);
+  }
+  void thing_menu(int k) {
+    if (!things || k < 0 || k >= (int)things->things().size()) return;
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(things->things()[k].item.name).substr(0, 60).c_str());
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, kMenuThingOpen, L"Open\tclick");
+    AppendMenuW(m, MF_STRING, kMenuThingFace, L"Turn to face me");
+    AppendMenuW(m, MF_STRING, kMenuThingBigger, L"Bigger");
+    AppendMenuW(m, MF_STRING, kMenuThingSmaller, L"Smaller");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, kMenuThingRemove, L"Take it out of the world");
+    UINT cmd = track(m);
+    DestroyMenu(m);
+    switch (cmd) {
+      case kMenuThingOpen: things->open(k); break;
+      case kMenuThingFace: things->face(k, vr ? head.position : room.camera.pos); break;
+      case kMenuThingBigger: things->resize(k, 1.25f); break;
+      case kMenuThingSmaller: things->resize(k, 0.8f); break;
+      case kMenuThingRemove: things->remove(k); break;
+      default: break;
     }
   }
   std::optional<ShopHit> shop_at(POINT local) {
@@ -1366,6 +1542,7 @@ struct App {
       h.grab_movable = -1;
     }
     h.shop.reset();
+    h.thing.reset();
     if (!in.tracked) {
       h.hit.reset();
       return;
@@ -1436,6 +1613,31 @@ struct App {
         return;
       }
     }
+    h.thing = things ? things->pick(ray) : std::nullopt;
+    if (h.thing && (!h.hit || h.thing->t < h.hit->t)) {  // a thing: the trigger opens it, the grip carries it
+      h.hit.reset();
+      things->hover(h.thing->thing);
+      int mi = movable_of_thing(h.thing->thing);
+      if (sq_down && mi >= 0) {
+        h.carried = movables[mi];
+        Panel& p = h.carried.panel;
+        p.anchor_at(head.position);
+        float yaw, height;
+        Room::place_on_ray(ray, p.anchor, p.distance, yaw, height);
+        h.grab_movable = mi;
+        h.grab_dyaw = p.yaw - yaw;
+        h.grab_dh = p.height - height;
+        h.grab_anchor = p.anchor;
+        h.grab_dist = p.distance;
+        xr->pulse(i, 0.02f, 0.5f);
+        h.thing.reset();
+      } else if (sel_down) {
+        things->open(h.thing->thing);
+        xr->pulse(i, 0.03f, 0.6f);
+      }
+      return;
+    }
+    h.thing.reset();
     h.shop = shops ? shops->pick(ray) : std::nullopt;
     if (h.shop && (!h.hit || h.shop->t < h.hit->t)) {  // a shop's board: the trigger opens the line
       h.hit.reset();
@@ -1595,8 +1797,9 @@ struct App {
       auto& hit = hands[i].hit;
       auto& on_phone = hands[i].phone_hit;
       auto& shop = hands[i].shop;
-      b.to = ray.origin + ray.dir * (hit ? hit->t : on_phone ? on_phone->t : shop ? shop->t : 2.0f);
-      if (!hit && !on_phone && !shop) b.rgba[3] = 0.35f;
+      auto& thing = hands[i].thing;
+      b.to = ray.origin + ray.dir * (hit ? hit->t : on_phone ? on_phone->t : thing ? thing->t : shop ? shop->t : 2.0f);
+      if (!hit && !on_phone && !shop && !thing) b.rgba[3] = 0.35f;
       beams.push_back(b);
       if (on_phone) dots.push_back({b.to - phone.screen().forward() * 0.002f, phone.screen().yaw});
       if (hit && !hit->handle) {
@@ -1758,6 +1961,10 @@ struct App {
         if (auto s = shop_at(mouselook ? middle() : local); s && (!hover || s->t < hover->t)) {
           hover.reset();
           if (shops) shops->hover(s);
+        }
+        if (auto th = thing_at(mouselook ? middle() : local); th && (!hover || th->t < hover->t)) {
+          hover.reset();
+          things->hover(th->thing);
         }
       }
       npcs.hover(hover || on_phone ? nullptr : &r);
@@ -2076,6 +2283,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       if (app && app->pass) app->on_mouse(msg, wp, lp);
       return 0;
+    case WM_DROPFILES:  // files dropped on the room: each a thing in front of you
+      if (app) app->drop_files((HDROP)wp);
+      else DragFinish((HDROP)wp);
+      return 0;
     case WM_HOTKEY:
       if (app && wp == kHotkeyToggle) app->toggle();
       if (app && wp == kHotkeyQuit) app->running = false;
@@ -2283,6 +2494,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     logf("Ctrl+Alt+P is taken by another program");
   if (!app.vr && !RegisterHotKey(app.hwnd, kHotkeyLook, MOD_NOREPEAT, VK_SUBTRACT))
     logf("Num- is taken by another program");
+  DragAcceptFiles(app.hwnd, TRUE);
   ShowWindow(app.hwnd, app.vr ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
   }
   logf("room on %ldx%ld at %ld,%ld", r.right - r.left, r.bottom - r.top, r.left, r.top);

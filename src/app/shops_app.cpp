@@ -1,4 +1,5 @@
 #include "app/shops_app.h"
+#include "app/launch.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <cctype>
@@ -12,7 +13,7 @@ namespace fi {
 namespace {
 
 constexpr float kBoardWidth = 1.5f;  // metres
-constexpr double kCheckMs = 2000, kSaidMs = 6000, kPendingMs = 20000, kAnyNewAfterMs = 1200;
+constexpr double kCheckMs = 2000, kSaidMs = 6000;
 
 std::wstring expand(const std::string& s) {
   std::wstring w = widen(s);
@@ -44,24 +45,6 @@ bool write_file(const std::wstring& path, const std::string& text) {
     f << text;
   }
   return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
-}
-
-std::string why(DWORD e, const std::string& what) {
-  switch (e) {
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND: return what + " isn't there";
-    case ERROR_CANCELLED: return "cancelled";
-    case ERROR_NO_ASSOCIATION: return "nothing on this PC opens " + what;
-    case ERROR_ACCESS_DENIED: return "Windows said no (access denied)";
-    default: break;
-  }
-  wchar_t* msg = nullptr;
-  FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
-                 e, 0, (LPWSTR)&msg, 0, nullptr);
-  std::string s = msg ? narrow(msg) : "error " + std::to_string(e);
-  LocalFree(msg);
-  while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == '.')) s.pop_back();
-  return s;
 }
 
 const char* kSampleScript =
@@ -271,49 +254,17 @@ void ShopFront::say(int shop, const std::string& text, bool bad) {
 bool ShopFront::open(int shop, int row) {
   if (shop < 0 || shop >= (int)shops_.size() || row < 0 || row >= (int)shops_[shop].items.size()) return false;
   const ShopItem& item = shops_[shop].items[row];
-  std::wstring run = expand(item.run);
-  ShopItem it = item;
-  it.args = narrow(expand(item.args));
-  it.dir = narrow(expand(item.dir));
-  Launch l = launch_for(it, narrow(run));
-
-  std::set<uint64_t> before;
-  if (item.pin && open_windows)
-    for (auto& w : open_windows()) before.insert(w.window);
-
-  std::wstring file = widen(l.file), params = widen(l.params), dir = widen(l.dir), verb = widen(l.verb);
-  SHELLEXECUTEINFOW sei{sizeof sei};
-  sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
-  sei.lpVerb = verb.c_str();
-  sei.lpFile = file.c_str();
-  sei.lpParameters = params.empty() ? nullptr : params.c_str();
-  sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
-  sei.nShow = SW_SHOWNORMAL;
-  if (!ShellExecuteExW(&sei)) {
-    std::string reason = why(GetLastError(), narrow(run));
-    if (log) log("shops: couldn't open \"" + item.name + "\" (" + l.file + " " + l.params + "): " + reason);
-    say(shop, "Couldn't open " + item.name + ": " + reason, true);
+  if (!watch_.open_windows) watch_.open_windows = open_windows, watch_.pin = pin, watch_.log = log;
+  auto before = item.pin ? watch_.snapshot() : std::set<uint64_t>{};
+  Opened o = shell_open(item);
+  if (!o.ok) {
+    if (log) log("shops: couldn't open \"" + item.name + "\" (" + o.command + "): " + o.error);
+    say(shop, "Couldn't open " + item.name + ": " + o.error, true);
     return false;
   }
-  DWORD pid = 0;
-  if (sei.hProcess) {
-    pid = GetProcessId(sei.hProcess);
-    CloseHandle(sei.hProcess);
-  }
-  if (log) log("shops: opened \"" + item.name + "\" from " + shops_[shop].name + " (" + l.file + " " + l.params + ")");
+  if (log) log("shops: opened \"" + item.name + "\" from " + shops_[shop].name + " (" + o.command + ")");
   say(shop, "Opening " + item.name + "...", false);
-  if (item.pin && pin) {
-    Pending p;
-    p.name = item.name;
-    std::string f = lower(l.file);
-    auto cut = f.find_last_of("\\/");
-    p.exe = cut == std::string::npos ? f : f.substr(cut + 1);
-    if (p.exe.size() < 4 || p.exe.substr(p.exe.size() - 4) != ".exe") p.exe.clear();  // a link or a folder
-    p.pid = pid;
-    p.before = std::move(before);
-    p.at = now_ms();
-    pending_.push_back(std::move(p));
-  }
+  if (item.pin) watch_.expect(item.name, o, std::move(before));
   return true;
 }
 
@@ -328,36 +279,7 @@ void ShopFront::tick(double now) {
       ++it;
     }
   }
-  pending_.erase(std::remove_if(pending_.begin(), pending_.end(), [&](auto& p) { return now - p.at > kPendingMs; }),
-                 pending_.end());
-  if (pending_.empty() || now - pending_at_ < 400 || !open_windows) return;
-  pending_at_ = now;
-  auto wins = open_windows();
-  for (auto p = pending_.begin(); p != pending_.end();) {
-    // Its own window (its process, or its program by name) as soon as it shows; any new window after a moment
-    // (a link opens in a browser, a script in Windows Terminal).
-    const OpenWindow* found = nullptr;
-    const OpenWindow* any = nullptr;
-    for (auto& w : wins) {
-      if (p->before.count(w.window)) continue;
-      DWORD wpid = 0;
-      GetWindowThreadProcessId((HWND)(uintptr_t)w.window, &wpid);
-      if ((p->pid && wpid == p->pid) || (!p->exe.empty() && lower(w.exe) == p->exe)) {
-        found = &w;
-        break;
-      }
-      if (!any) any = &w;
-    }
-    if (!found && any && now - p->at > kAnyNewAfterMs) found = any;
-    if (found) {
-      int i = pin(*found);
-      if (log) log("shops: " + p->name + " opened \"" + found->title + "\"" + (i >= 0 ? ", pinned in front of you" : ""));
-      for (auto& q : pending_) q.before.insert(found->window);  // one window, one panel
-      p = pending_.erase(p);
-    } else {
-      ++p;
-    }
-  }
+  watch_.tick(now);
 }
 
 ID3D11ShaderResourceView* ShopFront::draw_board(int shop, int hover_row, const std::wstring& footer,
