@@ -222,6 +222,7 @@ struct App {
   double look_checked = 0;
   Vec3 body_vel;
   bool third_person = false, v_was_down = false;
+  std::string spawn_pictures;  // --spawn-pictures <prefix>: the menu's pages written as PNGs at start (headless)
   bool mouselook = false;
   float follow = 2.4f;  // how far behind you the camera is, in third person (the wheel, on nothing)  // Num-: the cursor is locked away and the mouse turns your head
   Vec3 last_feet;
@@ -1129,6 +1130,19 @@ struct App {
     room_tile("Scripts folder", "the kiosk's scripts", "S", false, [this] { open_scripts(); });
     room_tile("Hide the room", "Ctrl+Alt+F", "H", false, [this] { toggle(); });
     room_tile("Quit", "Ctrl+Alt+Q", "Q", false, [this] { running = false; });
+  }
+  void write_spawn_pictures() {
+    spawn_view = std::make_unique<SpawnView>(device.get());
+    spawn_fill();
+    spawn.set(spawn_tiles);
+    for (int c = 0; c < (int)spawn.categories.size(); ++c) {
+      spawn.pick_category(c);
+      spawn_view->picture(spawn, spawn_tiles, {});
+      std::string png = encode_png(spawn_view->pixels(), SpawnMenu::kW, SpawnMenu::kH);
+      std::ofstream f(spawn_pictures + std::to_string(c) + ".png", std::ios::binary);
+      f << png;
+      logf("spawn menu: %s, %zu tiles", spawn.categories[c].c_str(), spawn.shown(spawn_tiles).size());
+    }
   }
   void open_spawn() {
     if (vr || !visible) return;
@@ -2426,6 +2440,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
       double secs = 120;
       if (i + 1 < argc && std::iswdigit(argv[i + 1][0])) secs = _wtof(argv[++i]);
       app.quit_at = now_ms() + secs * 1000;
+    } else if (a == L"--spawn-pictures" && i + 1 < argc) {  // each page of the spawn menu as <prefix>N.png
+      app.spawn_pictures = narrow(argv[++i]);
     } else if (a == L"--third-person") {
       app.third_person = true;
     } else if (a == L"--spawn" && i + 4 < argc) {
@@ -2524,6 +2540,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   app.load_steps();
   app.load_crowd();
   if (!app.headless) app.watch_files();
+  if (!app.spawn_pictures.empty()) app.write_spawn_pictures();
   if (app.collider.empty()) app.keep_in_room(app.room.camera.pos);
   if (app.headless) app.room.camera.pos = {}, app.settle();  // at the desk
   else reattach(app.room.panels, app.open_windows());

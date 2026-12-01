@@ -196,6 +196,7 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
   GdiFlush();
   auto* px = static_cast<uint32_t*>(bits);
   for (int i = 0; i < W * H; ++i) px[i] |= 0xff000000u;  // GDI leaves alpha at 0
+  pixels_.assign(px, px + W * H);
   if (!tex_) {
     D3D11_TEXTURE2D_DESC td{};
     td.Width = W;

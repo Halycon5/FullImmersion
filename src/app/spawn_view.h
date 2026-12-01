@@ -20,12 +20,14 @@ class SpawnView {
   ID3D11ShaderResourceView* picture(const SpawnMenu& menu, const std::vector<SpawnTile>& tiles,
                                     const SpawnMenu::Hit& hover);
   void forget_icons();  // the menu closed: windows' icons may be stale next time
+  const std::vector<uint32_t>& pixels() const { return pixels_; }  // the picture last drawn, BGRA (for a PNG)
 
  private:
   HICON icon_of(const std::string& source);
   ID3D11Device* device_;
   winrt::com_ptr<ID3D11Texture2D> tex_;
   winrt::com_ptr<ID3D11ShaderResourceView> srv_;
+  std::vector<uint32_t> pixels_;
   std::string drawn_;  // what the picture shows now, as a key
   std::map<std::string, HICON> icons_;  // null: looked for, none
   std::vector<HICON> owned_;            // icons we made (and destroy); a window's own are its
