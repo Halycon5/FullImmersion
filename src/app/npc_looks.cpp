@@ -67,6 +67,7 @@ void NpcLooks::want(const std::vector<std::string>& looks, double now) {
   std::vector<std::string> fresh;
   for (auto& look : looks) {
     if (look.empty() || look.find_first_of("\\/:*?\"<>|.") != std::string::npos) continue;
+    if (std::find(busy_.begin(), busy_.end(), look) != busy_.end()) continue;  // being posed (and maybe rolled)
     uint64_t st = stamp_of(look);
     auto it = stamps_.find(look);
     if (it != stamps_.end() && it->second == st) continue;
@@ -77,6 +78,7 @@ void NpcLooks::want(const std::vector<std::string>& looks, double now) {
     ss << f.rdbuf();
     extras_[look] = look_extras(ss.str());
     fresh.push_back(look);
+    busy_.push_back(look);
   }
   if (fresh.empty()) return;
   {
@@ -195,6 +197,7 @@ void NpcLooks::poll(Renderer& renderer) {
     got.swap(done_);
   }
   for (auto& b : got) {
+    std::erase(busy_, b.look);
     if (!b.ok) {
       if (log) log(("npc look " + b.look + ": " + b.err + " (wears the plain body)").c_str());
       continue;

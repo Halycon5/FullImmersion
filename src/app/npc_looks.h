@@ -68,6 +68,7 @@ class NpcLooks {
   std::mutex m_;
   std::condition_variable cv_;
   std::deque<std::string> queue_;
+  std::vector<std::string> busy_;  // queued or being posed (not looked at again till done)
   std::vector<Baked> done_;
   bool stop_ = false;
 };
