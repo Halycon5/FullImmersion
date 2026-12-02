@@ -191,7 +191,7 @@ struct App {
   std::wstring layout_path;
   std::string layout_written;   // layout.json as last read or written by us: a change to it is someone else's
   bool layout_waiting = false;  // changed while a screen was held
-  FileWatch files;              // the room's files, read again when they change (live editing)
+  FileWatch watched;            // the room's files, read again when they change (live editing)
   bool dirty = false;
   double dirty_at = 0, last_reattach = 0;
   bool visible = true, running = true;
@@ -2475,7 +2475,7 @@ struct App {
     last_frame_ms = t_now;
     move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, dt, !third_person, room.camera.pos);
     watch_look();
-    files.poll(now_ms());
+    watched.poll(now_ms());
     if (layout_waiting) layout_changed();
     if (walk_to) {  // gliding to a spot on the floor
       Vec3 d = *walk_to - room.camera.pos;
@@ -2757,7 +2757,7 @@ struct App {
   // Live editing: the files the room is made from, read again when they change (shops, boards and your look
   // watch their own). The map and its textures: the scene built again; the steps; the NPCs' body; layout.json.
   void watch_files() {
-    files.add(layout_path, [this] { layout_changed(); });
+    watched.add(layout_path, [this] { layout_changed(); });
     if (asset_dir.empty()) return;
     std::wstring root = asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
     auto rebuild = [this] {
@@ -2765,13 +2765,13 @@ struct App {
       scene_floor = 1e9f;
       apply_scene(floor_here());
     };
-    files.add(asset_dir + L"\\map\\*", rebuild);
-    files.add(asset_dir + L"\\*.png", rebuild);
-    files.add(root + L"\\sounds\\steps\\*.wav", [this] {
+    watched.add(asset_dir + L"\\map\\*", rebuild);
+    watched.add(asset_dir + L"\\*.png", rebuild);
+    watched.add(root + L"\\sounds\\steps\\*.wav", [this] {
       for (auto& k : steps_of) k.clear();
       load_steps();
     });
-    files.add(root + L"\\body\\body.fibody", [this] { load_crowd(); });
+    watched.add(root + L"\\body\\body.fibody", [this] { load_crowd(); });
   }
   void load_steps() {
     std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
