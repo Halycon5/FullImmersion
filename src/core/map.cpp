@@ -413,4 +413,67 @@ Vec3 Collider::walk(Vec3 feet, float dx, float dz, float step, float drop, float
   return feet;
 }
 
+Vec3 Collider::move(Vec3 feet, float dx, float dz, Fall& f, float step, float drop, float radius) const {
+  if (empty()) return {feet.x + dx, feet.y, feet.z + dz};
+  auto wall = [&](Vec3 to, float h) {
+    return blocked(Vec3{feet.x, feet.y + h, feet.z}, Vec3{to.x, feet.y + h, to.z}, radius);
+  };
+  float g;
+  auto try_to = [&](float mx, float mz, Vec3& out, Fall& now) {
+    Vec3 to{feet.x + mx, feet.y, feet.z + mz};
+    if (wall(to, step + 0.1f) || wall(to, 1.2f)) return false;
+    if (now.on_ground) {
+      if (ground(to.x, to.z, feet.y + step, step + drop, g)) return out = {to.x, g, to.z}, true;
+      if (!ground(to.x, to.z, feet.y, 200, g)) return false;  // nothing below at all: the world's edge
+      out = to, now.on_ground = false, now.vy = 0;  // off the edge
+      return true;
+    }
+    if (!ground(to.x, to.z, feet.y + step, 200, g)) return false;
+    if (!wall(to, 0.15f)) return out = to, true;
+    // Shins against a ledge: onto it if it's at your knees and you're not still going up fast.
+    if (now.vy < 1.0f && g >= feet.y - 0.01f && g <= feet.y + step) {
+      out = {to.x, g, to.z}, now.on_ground = true, now.vy = 0;
+      return true;
+    }
+    return false;
+  };
+  Vec3 out;
+  const float tries[3][2] = {{dx, dz}, {dx, 0}, {0, dz}};
+  for (auto& m : tries) {  // else slide along the wall
+    if (std::fabs(m[0]) + std::fabs(m[1]) < 1e-5f) continue;
+    Fall now = f;
+    if (try_to(m[0], m[1], out, now)) return f = now, out;
+  }
+  return feet;
+}
+
+bool Collider::fall(Vec3& feet, Fall& f, float dt, float head) const {
+  float g;
+  if (f.on_ground) {
+    if (empty() || ground(feet.x, feet.z, feet.y + 0.05f, 0.65f, g)) return false;
+    f.on_ground = false, f.vy = 0;  // the floor went from under you
+  }
+  float dy = f.vy * dt - 0.5f * Fall::kGravity * dt * dt;
+  f.vy = std::max(f.vy - Fall::kGravity * dt, -50.0f);
+  if (empty()) {
+    feet.y += dy;
+    return false;
+  }
+  if (dy > 0) {  // a ceiling stops a jump
+    float along;
+    Vec3 facing;
+    Vec3 top{feet.x, feet.y + head, feet.z};
+    if (wall_on(top, top + Vec3{0, dy, 0}, along, facing, true) && facing.y < 0)
+      dy = std::max(0.0f, dy * along - 0.01f), f.vy = 0;
+    feet.y += dy;
+    return false;
+  }
+  if (ground(feet.x, feet.z, feet.y + 0.05f, 0.05f - dy, g)) {
+    feet.y = g, f.vy = 0, f.on_ground = true;
+    return true;
+  }
+  feet.y += dy;
+  return false;
+}
+
 }  // namespace fi

@@ -46,6 +46,13 @@ const TOOLS = [
     description: 'Pin one of Milk\'s open windows into the room as a panel. Give "window" (an id from room_windows) or ' +
       '"match" (text in its title or program), and where to put it if you like.',
     inputSchema: { type: 'object', properties: Object.assign({ as: AS, window: { type: 'integer' }, match: { type: 'string' } }, PLACE) } },
+  { name: 'room_artifact', route: ['POST', '/artifact'],
+    description: "Show a Claude artifact (a claude.ai page, e.g. one you just published) on a new panel in Milk's " +
+      'room. She can read, scroll, click and type in it like any window. claude.ai links only; no url opens her ' +
+      'artifacts gallery. Use room_unpin to take it away.',
+    inputSchema: { type: 'object', properties: Object.assign({ as: AS,
+      url: { type: 'string', description: 'https://claude.ai/... (an artifact link). Default: the gallery.' },
+      title: { type: 'string', description: 'A name for the panel until the page gives its own.' } }, PLACE) } },
   { name: 'room_move', route: ['POST', '/move'],
     description: 'Move or resize a panel. Anything not given stays as it is.',
     inputSchema: { type: 'object', required: ['panel'], properties: Object.assign({ as: AS, panel: PANEL }, PLACE) } },

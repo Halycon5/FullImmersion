@@ -8,7 +8,10 @@
 #include "core/live.h"
 #include "core/phone.h"
 #include "core/crowd.h"
+#include "core/nav.h"
 #include "core/tasks.h"
+#include "core/hot.h"
+#include "core/spawn.h"
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -180,6 +183,33 @@ static void test_snap() {
   // set_pose keeps where it's put and which way it faces.
   ps[1].set_pose({2, 1, 3}, {-1, 0, 0});
   CHECK(length(ps[1].centre() - Vec3{2, 1, 3}) < 1e-4f && dot(ps[1].forward(), {1, 0, 0}) > 0.999f);
+}
+
+static void test_tidy() {
+  // Nine screens scattered round: tidied into rows ahead, facing you, none overlapping, the order kept.
+  std::vector<Panel> ps(9);
+  for (int i = 0; i < 9; ++i) {
+    ps[i].width = 0.8f;
+    ps[i].set_pose({float(i) - 4, float(i % 3) - 1, -2.0f - float(i % 2)}, {0.3f, 0.5f, 1});
+  }
+  Vec3 eye{0.5f, 0.1f, 0.2f};
+  tidy(ps, eye, 0.3f);
+  for (auto& p : ps) {
+    CHECK(near(p.pitch, 0) && length(p.anchor - eye) < 1e-5f);
+    Vec3 d = p.centre() - eye;
+    CHECK(dot(p.out(), normalize(Vec3{-d.x, 0, -d.z})) > 0.99f);  // facing you
+    float a = std::atan2(d.x, -d.z) - 0.3f;
+    CHECK(std::fabs(a) < 1.3f);  // ahead
+  }
+  for (auto& p : ps)  // the leftmost stays on the left of its row
+    if (near(p.height, ps[0].height)) CHECK(ps[0].yaw <= p.yaw + 1e-5f);
+  for (size_t i = 0; i < ps.size(); ++i)
+    for (size_t j = i + 1; j < ps.size(); ++j) {
+      bool same_row = near(ps[i].height, ps[j].height);
+      if (same_row) CHECK(std::fabs(ps[i].yaw - ps[j].yaw) * 1.7f >= 0.8f + 0.04f);
+      else CHECK(std::fabs(ps[i].height - ps[j].height) >= 0.45f);
+    }
+  CHECK(near(ps[0].height, 0) && ps[8].height > 0.4f);  // more than fits in a row: a second row above
 }
 
 static void test_open_anywhere() {
@@ -551,6 +581,47 @@ static void test_map() {
   }
 }
 
+static void test_jump() {
+  // A floor at y 0, a 0.9 m ledge from z = 2 to 4 (too high to step up), a ceiling at 2.5 m over a corner.
+  Scene s;
+  s.quad("concretefloor005a", {-5, 0, -5}, {10, 0, 0}, {0, 0, 10});
+  s.quad("concretefloor005a", {-5, 0.9f, 2}, {10, 0, 0}, {0, 0, 2});
+  s.quad("concretefloor005a", {-5, 0, 2}, {10, 0, 0}, {0, 0.9f, 0});
+  s.quad("concretefloor005a", {-5, 0, 4}, {10, 0, 0}, {0, 0.9f, 0});
+  s.quad("concretefloor005a", {-5, 2.5f, -5}, {2, 0, 0}, {0, 0, 4});
+  Collider c;
+  c.build(s);
+  using Fall = Collider::Fall;
+  Fall f;
+  Vec3 p{0, 0, 1.5f};
+  for (int i = 0; i < 20; ++i) p = c.move(p, 0, 0.05f, f);
+  CHECK(p.z < 2 && near(p.y, 0) && f.on_ground);  // walked into it: too high a step
+  f.vy = Fall::kJump, f.on_ground = false;  // jump, still pushing on
+  float top = 0;
+  for (int i = 0; i < 120 && !(f.on_ground && i > 2); ++i) {
+    p = c.move(p, 0, 0.05f, f);
+    c.fall(p, f, 1 / 60.f);
+    top = std::max(top, p.y);
+  }
+  CHECK(f.on_ground && near(p.y, 0.9f) && p.z > 2);  // up onto it
+  CHECK(top < 1.15f);
+  p = {0, 0.9f, 2.2f};
+  p = c.move(p, 0, -0.3f, f);  // off its edge: a drop too far to step down
+  CHECK(!f.on_ground && p.z < 2 && near(p.y, 0.9f));
+  bool landed = false;
+  for (int i = 0; i < 60 && !landed; ++i) landed = c.fall(p, f, 1 / 60.f);
+  CHECK(landed && f.on_ground && near(p.y, 0));
+  p = {0, 0, -3}, f = {}, f.vy = Fall::kJump, f.on_ground = false, top = 0;  // a jump in the open: about 1.1 m
+  for (int i = 0; i < 120 && !f.on_ground; ++i) c.fall(p, f, 1 / 60.f), top = std::max(top, p.y);
+  CHECK(top > 1.0f && top < 1.15f && f.on_ground && near(p.y, 0));
+  p = {-4, 0, -3}, f = {}, f.vy = Fall::kJump, f.on_ground = false, top = 0;  // under the low ceiling: a bumped head
+  for (int i = 0; i < 120 && !f.on_ground; ++i) c.fall(p, f, 1 / 60.f), top = std::max(top, p.y);
+  CHECK(top < 0.72f && f.on_ground);
+  p = {0, 0, 4.9f}, f = {};
+  p = c.move(p, 0, 0.5f, f);  // the world's edge: no falling off it
+  CHECK(near(p.z, 4.9f) && f.on_ground);
+}
+
 static void test_live() {
   CHECK(friendly_app_name("C:#Program Files#obs-studio#bin#64bit#obs64.exe") == "OBS");
   CHECK(friendly_app_name("C:#Users#Fox#AppData#Local#Discord#app-1.0.9200#Discord.exe") == "Discord");
@@ -747,54 +818,181 @@ static void test_crowd() {
   Crowd c;
   c.spots = {{"code", {10, 0, 0}, "the terminals"}, {"chat", {-10, 0, 0}, "the plaza"}};
   TaskInfo a, w;
-  a.id = "a", a.name = "A", a.title = "refactor the renderer", a.kind = "code", a.seen_ms = 2;
-  w.id = "w", w.name = "W", w.title = "hello", w.seen_ms = 1;
+  a.id = "a", a.name = "A", a.title = "refactor the renderer", a.kind = "code", a.seen_ms = 2, a.background = true;
+  w.id = "w", w.name = "W", w.title = "hello", w.seen_ms = 1, w.background = true;
   Vec3 milk{0, 0, 0};
   c.sync({a, w}, milk);
   CHECK(c.npcs.size() == 3 && c.npcs[0].claude);  // Claude, then the tasks
   int ia = c.find("a"), iw = c.find("w");
   // The first time, they're already at their places, at work.
-  CHECK(ia > 0 && std::hypot(c.npcs[ia].feet.x - 10, c.npcs[ia].feet.z) < 1.3f && c.npcs[ia].mode == Npc::Mode::Working);
-  CHECK(iw > 0 && std::hypot(c.npcs[iw].feet.x + 10, c.npcs[iw].feet.z) < 1.3f);
+  CHECK(ia > 0 && std::hypot(c.npcs[ia].feet.x - 10, c.npcs[ia].feet.z) < 1.6f && c.npcs[ia].mode == Npc::Mode::Working);
+  CHECK(iw > 0 && std::hypot(c.npcs[iw].feet.x + 10, c.npcs[iw].feet.z) < 1.6f);
   CHECK(c.npcs[0].task.title == "2 tasks underway");
-  // A newcomer starts beside Milk and walks to its place.
+  // A newcomer comes in by the entrance (none made: 6 m behind Milk), fading in, and walks to its place.
   TaskInfo b = a;
   b.id = "b", b.name = "B", b.seen_ms = 3;
   c.sync({a, w, b}, milk);
   int ib = c.find("b");
-  CHECK(ib > 0 && length(c.npcs[ib].feet) < 1.5f && c.npcs[ib].mode == Npc::Mode::Going && c.npcs[ib].slot == 1);
-  for (int i = 0; i < 200; ++i) c.step(0.05f, milk, nullptr);
+  Vec3 door = c.entrance(milk);
+  CHECK(ib > 0 && length(c.npcs[ib].feet - door) < 1.5f && c.npcs[ib].mode == Npc::Mode::Going && c.npcs[ib].fade < 0.5f);
+  for (int i = 0; i < 300; ++i) c.step(0.05f, milk);
   ib = c.find("b");
   CHECK(std::hypot(c.npcs[ib].feet.x - 10, c.npcs[ib].feet.z) < 1.6f && c.npcs[ib].mode != Npc::Mode::Going);
-  CHECK(c.npcs[ib].busy > 0.5f || c.npcs[ib].speed > 0);
+  CHECK(c.npcs[ib].fade > 0.9f);
   // Waiting on Milk: it comes over.
   a.state = "waiting";
   c.sync({a, w, b}, milk);
-  for (int i = 0; i < 300; ++i) c.step(0.05f, milk, nullptr);
+  for (int i = 0; i < 300; ++i) c.step(0.05f, milk);
   ia = c.find("a");
   CHECK(ia > 0 && length(c.npcs[ia].feet - milk) < 2.0f && c.npcs[ia].mode == Npc::Mode::Coming);
-  // Claude goes round them.
-  CHECK(c.npcs[0].visiting > 0);
+  CHECK(c.npcs[0].visiting > 0);  // Claude goes round them
   // Picking: a ray at its chest.
   Vec3 chest = c.npcs[ia].feet + Vec3{0, 1.2f, 0};
   Ray r{{chest.x, chest.y, chest.z + 5}, {0, 0, -1}};
   float t;
   int hit = c.pick(r, t);
   CHECK(hit >= 0 && (c.npcs[hit].task.id == "a" || length(c.npcs[hit].feet - c.npcs[ia].feet) < 0.8f));
-  // Gone: it walks off and fades, then it's dropped.
+  // Missing from the feed a moment: it stays (no popping in and out).
   c.sync({w, b}, milk);
+  for (int i = 0; i < 100; ++i) c.step(0.05f, milk);
+  ia = c.find("a");
+  CHECK(ia > 0 && c.npcs[ia].mode != Npc::Mode::Leaving);
+  c.sync({a, w, b}, milk);
+  CHECK(c.npcs[c.find("a")].missing < 0);
+  // Done: it walks out by the entrance and fades, then it's dropped.
+  a.state = "done";
+  c.sync({a, w, b}, milk);
   ia = c.find("a");
   CHECK(ia > 0 && c.npcs[ia].mode == Npc::Mode::Leaving);
-  for (int i = 0; i < 120; ++i) c.step(0.05f, milk, nullptr);
+  for (int i = 0; i < 600; ++i) c.step(0.05f, milk);
   CHECK(c.find("a") < 0 && c.find("b") > 0);
-  // A wall in the way: it gets there anyway.
-  TaskInfo s = w;
-  s.id = "s", s.seen_ms = 9;
-  c.sync({w, b, s}, milk);
-  auto wall = [](Vec3 f, float, float) { return f; };
-  for (int i = 0; i < 60; ++i) c.step(0.05f, milk, wall);
-  int is = c.find("s");
-  CHECK(is > 0 && std::hypot(c.npcs[is].feet.x + 10, c.npcs[is].feet.z) < 2.5f);
+  // Gone from the feed for good: home after kMissingS.
+  c.sync({w}, milk);
+  for (int i = 0; i < int(Crowd::kMissingS / 0.05f) + 400; ++i) c.step(0.05f, milk);
+  CHECK(c.find("b") < 0 && c.find("w") > 0);
+}
+
+// A 20 x 20 m floor with a wall across it (x = 0, z from -6 to 10), so from one side to the other goes round its end.
+static NavGrid walled_floor() {
+  NavGrid g;
+  auto ground = [](float x, float z, float top, float depth, float& y) {
+    if (std::fabs(x) > 10 || std::fabs(z) > 10 || top < 0 || top - depth > 0) return false;
+    y = 0;
+    return true;
+  };
+  auto blocked = [](Vec3 a, Vec3 b, float r) {
+    // Does a..b (flat) come within r of the wall segment x=0, z in [-6, 10]?
+    for (int k = 0; k <= 20; ++k) {
+      float f = k / 20.0f;
+      float x = a.x + (b.x - a.x) * f, z = a.z + (b.z - a.z) * f;
+      float dz = z < -6 ? -6 - z : z > 10 ? z - 10 : 0;
+      if (std::hypot(x, dz) < r) return true;
+    }
+    return false;
+  };
+  g.build({-5, 0, 0}, 12, 0.5f, ground, blocked);
+  return g;
+}
+
+static void test_nav() {
+  NavGrid g = walled_floor();
+  CHECK(!g.empty() && g.walkable({-5, 0, 0}) && g.walkable({5, 0, 0}) && !g.walkable({0, 0, 0}));
+  CHECK(!g.line_clear({-5, 0, 0}, {5, 0, 0}) && g.line_clear({-5, 0, -8}, {5, 0, -8}));
+  auto p = g.path({-5, 0, 0}, {5, 0, 0});
+  CHECK(p.size() >= 2 && length(p.back() - Vec3{5, 0, 0}) < 0.6f);
+  // It goes round the wall's end (z < -6), every leg clear.
+  bool round = false, clear = true;
+  Vec3 at{-5, 0, 0};
+  for (auto& q : p) {
+    round |= q.z < -6;
+    clear &= g.line_clear(at, q);
+    at = q;
+  }
+  CHECK(round && clear);
+  Vec3 n;
+  CHECK(g.nearest({0, 0, 3}, n) && std::fabs(n.x) > 0.2f && g.walkable(n));  // off the wall
+  CHECK(!g.nearest({40, 0, 40}, n));
+  Vec3 hit;
+  CHECK(g.ray_hit({{-5, 1.6f, 0}, normalize(Vec3{0, -1, -1})}, hit) && std::fabs(hit.z + 1.6f) < 0.4f && std::fabs(hit.y) < 0.01f);
+  Vec3 far;
+  CHECK(g.spot_away({-5, 0, 0}, 8, far) && g.walkable(far) && std::hypot(far.x + 5, far.z) > 5);
+  NavGrid f;
+  f.build_flat(-3, 3, -3, 3, 1.0f, 0.5f);
+  CHECK(f.walkable({2, 1, 2}) && std::fabs(f.height(0, 0, 9) - 1) < 1e-4f && f.path({-2, 1, -2}, {2, 1, 2}).size() == 1);
+
+  // NPCs on it: one goes from the entrance to its workspot round the wall, never through it.
+  Crowd c;
+  c.set_nav(&g);
+  c.spots = {{"code", {5, 0, 0}, "the terminals", 1.0f, true}, {"entrance", {-5, 0, 0}, "the way in", 1.5f, true},
+             {"chat", {5, 0, 5}, "the plaza", 1.5f, false}};
+  CHECK(c.spots_for("code") == std::vector<int>{0});
+  CHECK(c.spots_for("music") == std::vector<int>{0});  // none of hers for music: all of hers (not the made-up one, not the entrance)
+  TaskInfo first;
+  first.id = "first", first.kind = "chat", first.seen_ms = 1;
+  c.sync({first}, {-5, 0, 0});
+  TaskInfo t;
+  t.id = "t", t.kind = "code", t.seen_ms = 2;
+  c.sync({first, t}, {-5, 0, 0});
+  int it = c.find("t");
+  CHECK(it > 0 && std::hypot(c.npcs[it].feet.x + 5, c.npcs[it].feet.z) < 2.0f);
+  bool through = false;
+  for (int i = 0; i < 600; ++i) {
+    Vec3 before = c.npcs[c.find("t")].feet;
+    c.step(0.05f, {-5, 0, 0});
+    Vec3 after = c.npcs[c.find("t")].feet;
+    through |= (before.x < -0.1f) != (after.x < -0.1f) && after.z > -6.2f;  // crossed x = 0 where the wall is
+  }
+  it = c.find("t");
+  CHECK(!through && std::hypot(c.npcs[it].feet.x - 5, c.npcs[it].feet.z) < 1.3f);
+}
+
+static void test_crew() {
+  std::vector<TaskInfo> crew;
+  CHECK(read_crew(R"({"at": 1, "agents": [
+    {"id": "origin", "name": "Origin", "role": "head", "accent": "#2b47e8", "doing": "merging the train", "goal": "Head dev", "state": "working",
+     "tasks": [{"title": "a", "state": "working"}, {"title": "b", "state": "done"}]},
+    {"id": "design", "name": "Naka", "goal": "Stylization and design: the look and feel", "doing": "idle since their last turn", "state": "working"},
+    {"id": "codex", "name": "Codex", "state": "offline"},
+    {"id": "../evil", "name": "X"},
+    {"id": "music", "name": "Dork", "goal": "The game's music and sound", "doing": "Which key?", "state": "waiting"}]})",
+                  5, crew));
+  CHECK(crew.size() == 3);
+  CHECK(crew[0].id == "sb:origin" && crew[0].look == "origin" && crew[0].accent == "#2b47e8" && crew[0].state == "working" &&
+        crew[0].title == "merging the train" && crew[0].says.find("1 task open") != std::string::npos && !crew[0].background);
+  CHECK(crew[1].state == "idle" && crew[1].title.rfind("Stylization", 0) == 0 && crew[1].kind == "design");
+  CHECK(waiting_state(crew[2].state) && crew[2].kind == "music");
+  CHECK(!read_crew("nope", 0, crew));
+  LookExtras x = look_extras("model rzcore\nchoice 3 Ears\naccent 2B47E8\r\nmotto keep the line moving\npace 9\nhangout Build\n");
+  CHECK(x.accent == "#2B47E8" && x.motto == "keep the line moving" && x.pace == 2.0f && x.hangout == "build");
+  CHECK(look_extras("hangout claude\naccent nothex").hangout.empty() && look_extras("accent nothex").accent.empty());
+  TaskInfo t;
+  t.where = "C:\\mods\\TFC-pack";
+  CHECK(is_tfc(t));
+  t.where = "", t.name = "TFC Rebuild";
+  CHECK(is_tfc(t));
+  t.name = "netfcx";
+  CHECK(!is_tfc(t));
+
+  // Named NPCs aren't counted against kMax, and keep their own pace and hangout.
+  Crowd c;
+  c.spots = {{"code", {10, 0, 0}, "the terminals"}, {"build", {-10, 0, 0}, "the workshop"}, {"chat", {0, 0, 10}, "the plaza"}};
+  c.extras["origin"] = {"#2b47e8", "", 2.0f, "build"};
+  std::vector<TaskInfo> all;
+  for (int i = 0; i < Crowd::kMax + 3; ++i) {
+    TaskInfo b;
+    b.id = "bg" + std::to_string(i), b.background = true, b.owner = "claude", b.kind = "code", b.seen_ms = i;
+    all.push_back(b);
+  }
+  TaskInfo o = crew[0];
+  o.kind = "code";
+  all.push_back(o);
+  c.sync(all, {0, 0, 0});
+  int bg = 0;
+  for (auto& n : c.npcs) bg += n.task.background;
+  CHECK(bg == Crowd::kMax && c.find("sb:origin") > 0);
+  int io = c.find("sb:origin");
+  CHECK(c.spot_of(c.npcs[io]) && c.spot_of(c.npcs[io])->kind == "build");
+  CHECK(c.npcs[0].task.title == std::to_string(Crowd::kMax + 3) + " tasks underway");
 }
 
 static void test_body_busy() {
@@ -804,6 +1002,110 @@ static void test_body_busy() {
   BodyPose p;
   p.busy = 1;
   CHECK(b.update(p) == 0);
+}
+
+// Live editing: a change is acted on once it has settled, once; a build hands over where you were.
+static void test_hot() {
+  Settling s;
+  CHECK(!s.look("a"));   // the first look only learns
+  CHECK(!s.look("a"));   // nothing changed
+  CHECK(!s.look("b"));   // changed, still being written
+  CHECK(!s.look("c"));   // and again
+  CHECK(s.look("c"));    // settled: act
+  CHECK(!s.look("c"));   // once
+  CHECK(!s.look("a"));   // back to how it was: a change too
+  CHECK(s.look("a"));
+
+  Handover h;
+  h.pos = {-137.5f, -49.7f, 12.25f};
+  h.yaw = 1.25f, h.pitch = -0.2f, h.third_person = true, h.follow = 4.5f, h.visible = false;
+  Handover back;
+  CHECK(Handover::from_text(h.to_text(), &back));
+  CHECK(near(back.pos.x, -137.5f) && near(back.pos.y, -49.7f) && near(back.pos.z, 12.25f));
+  CHECK(near(back.yaw, 1.25f) && near(back.pitch, -0.2f) && back.third_person && near(back.follow, 4.5f) &&
+        !back.visible);
+  CHECK(!Handover::from_text("", &back));
+  CHECK(!Handover::from_text("fi-handover 2\n0 0 0 0 0 0 2 1\n", &back));
+  CHECK(!Handover::from_text("fi-handover 1\n0 0 0\n", &back));
+
+  auto a = own_args({L"--vr", L"--shadow-of", L"E:\\x.exe", L"--after", L"123", L"--third-person"});
+  CHECK(a.size() == 2 && a[0] == L"--vr" && a[1] == L"--third-person");
+}
+
+// The spawn menu: categories as first named, a search across them all, tiles and buttons hit where drawn, and
+// the menu hung square in front of your eyes wherever you look.
+static void test_spawn_menu() {
+  std::vector<SpawnTile> tiles;
+  auto add = [&](const char* cat, const char* label, const char* detail) {
+    SpawnTile t;
+    t.category = cat, t.label = label, t.detail = detail;
+    tiles.push_back(t);
+  };
+  add("Windows", "Discord", "discord.exe");
+  add("Things", "The TV", "carry it to a wall");
+  for (int i = 0; i < 30; ++i) add("Windows", ("Window " + std::to_string(i)).c_str(), "x.exe");
+  add("Room", "Back to my desk", "");
+  SpawnMenu m;
+  m.set(tiles);
+  CHECK(m.categories.size() == 3 && m.categories[0] == "Windows" && m.categories[2] == "Room");
+  CHECK(m.columns() >= 4 && m.rows() >= 3);
+  auto w = m.shown(tiles);
+  CHECK(w.size() == 31 && w[0] == 0);
+  // The first tile is where it's drawn.
+  auto r = m.tile_rect(0);
+  auto h = m.hit((r.x + r.w / 2.f) / SpawnMenu::kW, (r.y + r.h / 2.f) / SpawnMenu::kH, tiles);
+  CHECK(h.kind == SpawnMenu::Hit::Tile && h.index == 0);
+  // Scrolled a row: that slot is the next row's first tile.
+  m.wheel(-1, w.size());
+  CHECK(m.scroll == 1);
+  h = m.hit((r.x + r.w / 2.f) / SpawnMenu::kW, (r.y + r.h / 2.f) / SpawnMenu::kH, tiles);
+  CHECK(h.kind == SpawnMenu::Hit::Tile && h.index == w[m.columns()]);
+  m.wheel(-100, w.size());
+  CHECK(m.scroll == m.max_scroll(w.size()) && m.scroll > 0);
+  m.wheel(100, w.size());
+  CHECK(m.scroll == 0);
+  // Categories down the side.
+  auto c = m.category_rect(1);
+  h = m.hit((c.x + 5.f) / SpawnMenu::kW, (c.y + 5.f) / SpawnMenu::kH, tiles);
+  CHECK(h.kind == SpawnMenu::Hit::Category && h.index == 1);
+  m.pick_category(1);
+  CHECK(m.shown(tiles).size() == 1 && m.shown(tiles)[0] == 1);
+  auto x = m.close_rect();
+  CHECK(m.hit((x.x + 2.f) / SpawnMenu::kW, (x.y + 2.f) / SpawnMenu::kH, tiles).kind == SpawnMenu::Hit::Close);
+  CHECK(m.hit(0.5f, 0.999f, tiles).kind == SpawnMenu::Hit::None);
+  // A search looks everywhere, every word.
+  for (char ch : std::string("disc")) m.type(ch);
+  CHECK(m.shown(tiles).size() == 1 && m.shown(tiles)[0] == 0);
+  m.search = "tv wall";
+  CHECK(m.shown(tiles).size() == 1 && m.shown(tiles)[0] == 1);
+  m.type('\b'), m.type('\b'), m.type('\b'), m.type('\b'), m.type('\b');
+  CHECK(m.search == "tv" && m.shown(tiles).size() == 1);
+  // The tiles change: the category you were on is kept by name.
+  m.search.clear();
+  m.pick_category(2);
+  tiles.insert(tiles.begin(), SpawnTile{"Programs", "RZ Engine", "", "RZ", "", 0, false});
+  m.set(tiles);
+  CHECK(m.categories[m.category] == "Room");
+
+  // Hung in front of you, square to your eyes, its middle where you look, wherever that is.
+  for (float pitch : {0.0f, 0.6f, -0.9f}) {
+    Camera cam;
+    cam.pos = {3, 1, -2};
+    cam.yaw = 0.7f, cam.pitch = pitch;
+    Panel p = spawn_panel(cam, 16.f / 9.f);
+    Vec3 f, rr, u;
+    cam.basis(f, rr, u);
+    CHECK(near(dot(p.out(), f * -1.0f), 1.0f, 1e-3f));
+    CHECK(length(p.centre() - (cam.pos + f * 0.8f)) < 1e-3f);
+    Room room;
+    room.panels.push_back(p);
+    auto hit = room.pick({cam.pos, f});
+    CHECK(hit && near(hit->u, 0.5f) && near(hit->v, 0.5f));
+    auto top = room.pick({cam.pos, normalize(f * 0.8f + u * (p.panel_height() * 0.4f))});
+    CHECK(top && top->v < 0.2f);  // up on the menu is up for you
+    float half_h = std::atan(p.panel_height() / 2 / 0.8f);
+    CHECK(half_h < cam.fov_y / 2);  // all of it in view
+  }
 }
 
 int main() {
@@ -816,6 +1118,7 @@ int main() {
   test_place_new_steps_aside();
   test_open_anywhere();
   test_snap();
+  test_tidy();
   test_body();
   test_json_round_trip();
   test_json_rejects();
@@ -825,6 +1128,7 @@ int main() {
   test_city8_apartment();
   test_rig();
   test_map();
+  test_jump();
   test_live();
   test_phone();
   test_task_kinds();
@@ -832,7 +1136,11 @@ int main() {
   test_transcript_summary();
   test_task_board();
   test_crowd();
+  test_nav();
+  test_crew();
   test_body_busy();
+  test_hot();
+  test_spawn_menu();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

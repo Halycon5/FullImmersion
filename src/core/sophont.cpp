@@ -53,9 +53,25 @@ bool read_rz_look(const std::string& path, SophontLook* out) {
     } else if (key == "eyes") {
       unsigned c = 0;
       if (in >> std::hex >> c && c <= 0xFFFFFF) out->eye_colour = c;
+    } else if (key == "tint") {
+      unsigned c = 0;
+      std::string name;
+      if (!(in >> std::hex >> c) || c > 0xFFFFFF) continue;
+      std::getline(in >> std::ws, name);
+      if (!name.empty()) out->set_tint(name, c);
     }
   }
   return true;
+}
+
+uint32_t SophontLook::tint(const std::string& choice) const {
+  for (auto& t : tints)
+    if (t.first == choice) return t.second;
+  return kNoTint;
+}
+void SophontLook::set_tint(const std::string& choice, uint32_t rgb) {
+  std::erase_if(tints, [&](auto& t) { return t.first == choice; });
+  if (rgb != kNoTint) tints.emplace_back(choice, rgb & 0xFFFFFF);
 }
 
 bool write_rz_look(const std::string& path, const SophontLook& look) {
@@ -65,16 +81,24 @@ bool write_rz_look(const std::string& path, const SophontLook& look) {
     std::string line;
     while (std::getline(f, line)) {
       std::string key = line.substr(0, line.find(' '));
-      if (key != "choice" && key != "height") kept.push_back(line);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (key != "choice" && key != "height" && key != "model" && key != "eyes" && key != "tint") kept.push_back(line);
     }
   }
   std::ofstream f(path, std::ios::trunc);
   if (!f) return false;
-  char h[32];
+  char h[64];
+  f << "model " << look.model << "\n";
   std::snprintf(h, sizeof h, "height %.3f", look.height);
+  f << h << "\n";
+  std::snprintf(h, sizeof h, "eyes %06X", look.eye_colour & 0xFFFFFF);
   f << h << "\n";
   for (auto& l : kept) f << l << "\n";
   for (auto& c : look.choices) f << "choice " << c.second << " " << c.first << "\n";
+  for (auto& t : look.tints) {
+    std::snprintf(h, sizeof h, "tint %06X ", t.second & 0xFFFFFF);
+    f << h << t.first << "\n";
+  }
   return bool(f);
 }
 
@@ -216,6 +240,17 @@ bool Sophont::load(SophontLook& look, std::string& err, uint32_t seed) {
     for (int k = 0; k < 4; ++k) colour[i][k] = m.materials[i].color[k];
   for (const rz::AvatarTint& t : rz::avatar_colours(m, d->pack, rules, d->picks, named))
     if (t.material >= 0 && t.material < (int)colour.size()) colour[t.material] = {t.rgb.x, t.rgb.y, t.rgb.z, colour[t.material][3]};
+  // The look's own colours, over the presets: each on its choice's materials, as much of it as each takes.
+  for (const rz::AvatarColour& c : rules.colours) {
+    const uint32_t rgb = look.tint(c.choice);
+    if (rgb == SophontLook::kNoTint) continue;
+    float lin[3];
+    for (int k = 0; k < 3; ++k) lin[k] = std::pow(((rgb >> (16 - 8 * k)) & 255) / 255.0f, 2.2f);
+    for (const auto& [name, share] : c.materials)
+      for (size_t i = 0; i < m.materials.size(); ++i)
+        if (rz::avatar_material_is(m.materials[i].name, name))
+          colour[i] = {lin[0] * share, lin[1] * share, lin[2] * share, colour[i][3]};
+  }
   // What the look's patterns lay on its materials, each texture baked once: over the material's colour (the texture's
   // base divided out, as RZ's TexWear tints it), or painted on in its own.
   std::map<int, rz::AvatarWear> wears;
@@ -472,8 +507,15 @@ Vec3 Sophont::bone_at(const std::string& human) const {
 std::vector<Sophont::Choice> Sophont::choices() const {
   std::vector<Choice> out;
   if (!d_) return out;
-  for (size_t c = 0; c < d_->pack.choices.size(); ++c)
-    out.push_back({d_->pack.choices[c].name, d_->pack.choices[c].labels, c < d_->picks.size() ? d_->picks[c] : 0});
+  const rz::AvatarRules& rules = rz::avatar_rules(d_->pack);
+  for (size_t c = 0; c < d_->pack.choices.size(); ++c) {
+    Choice ch{d_->pack.choices[c].name, d_->pack.choices[c].labels, c < d_->picks.size() ? d_->picks[c] : 0};
+    for (const rz::AvatarColour& col : rules.colours) ch.colour |= col.choice == ch.name;
+    for (const rz::AvatarGroup& g : rules.groups)
+      for (const std::string& n : g.choices)
+        if (n == ch.name && ch.group.empty()) ch.group = g.name;
+    out.push_back(std::move(ch));
+  }
   return out;
 }
 

@@ -106,5 +106,7 @@ BoardPose board_pose(const ShopPlace& where, bool map, Vec3 spawn, float spawn_y
 // A place for a shop where you stand, facing you (the board a couple of metres ahead of `eye`, looking back):
 // in the map's metres if there is a map, else round the desk.
 ShopPlace place_here(Vec3 feet, float yaw, bool map, Vec3 spawn, float spawn_yaw, float floor_y);
+// The place for a board whose middle is at `centre` (room), its face looking along `out`: carried there by hand.
+ShopPlace place_at(Vec3 centre, Vec3 out, bool map, Vec3 spawn, float spawn_yaw, float floor_y);
 
 }  // namespace fi

@@ -56,6 +56,22 @@ class Collider {
   // than `drop`. Returns where your feet end up.
   Vec3 walk(Vec3 feet, float dx, float dz, float step = 0.45f, float drop = 1.5f, float radius = 0.25f) const;
 
+  // A body that can leave the floor: you, jumping and falling (RZ Engine's feel: its gravity and jump, in metres).
+  struct Fall {
+    float vy = 0;  // m/s, + up
+    bool on_ground = true;
+    static constexpr float kGravity = 15.24f;   // RZ's 800 units/s^2
+    static constexpr float kJump = 5.75f;       // RZ's jump speed: about 1.1 m high
+  };
+  // A step of a body that can fall: on the floor, as walk() (up steps of `step`, down drops of `drop`), but past a
+  // higher edge you step off it and fall (unless there's no floor under it at all: the world's edge). In the air,
+  // walls stop you from the shins up (a ledge under your feet doesn't), and a ledge at your knees as you come down
+  // you climb onto.
+  Vec3 move(Vec3 feet, float dx, float dz, Fall& f, float step = 0.45f, float drop = 0.6f, float radius = 0.25f) const;
+  // Its fall over `dt` seconds: gravity, a ceiling over your `head` (metres above the feet) stopping a jump, and
+  // landing on the floor. True when it lands.
+  bool fall(Vec3& feet, Fall& f, float dt, float head = 1.8f) const;
+
  private:
   struct Tri {
     Vec3 a, b, c, n;

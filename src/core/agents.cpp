@@ -88,7 +88,7 @@ std::string AgentDesk::scene_json() const {
     bool live = is_live ? is_live(int(i)) : p.window != 0;
     o += i ? ",\n    " : "\n    ";
     o += "{\"panel\": " + std::to_string(i) + ", \"exe\": " + quote(p.exe) + ", \"title\": " + quote(p.title) +
-         ", \"live\": " + (live ? "true" : "false") + ", \"yaw\": " + number(p.yaw / kDeg) +
+         (p.url.empty() ? std::string() : ", \"url\": " + quote(p.url)) + ", \"live\": " + (live ? "true" : "false") + ", \"yaw\": " + number(p.yaw / kDeg) +
          ", \"height\": " + number(p.height) + ", \"distance\": " + number(p.distance) +
          ", \"width\": " + number(p.width) + ", \"panel_height\": " + number(p.panel_height()) + "}";
   }
