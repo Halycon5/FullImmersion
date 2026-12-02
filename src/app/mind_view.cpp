@@ -143,7 +143,7 @@ const wchar_t* link_label(LinkKind k) {
 
 constexpr UINT kStatus = 100, kKind = 120, kRename = 140, kNote = 141, kOpenSet = 142, kOpen = 143, kSubtask = 144,
                kDelete = 145, kAdd = 160, kFit = 170, kTop = 171, kLegend = 172, kEdit = 173, kLeave = 174,
-               kLinkKind = 180, kUnlink = 190;
+               kLinkKind = 180, kUnlink = 190, kUnpin = 146, kCentre = 175, kOrbit = 176;
 
 UINT track(HWND hwnd, HMENU m) {
   POINT c;
@@ -167,11 +167,9 @@ void MindView::init(const std::wstring& dir) {
     ss << f.rdbuf();
     std::string err;
     if (map_.from_json(ss.str(), &err)) {
-      int placed = map_.place_unplaced();
       if (log) log("mind space: " + std::to_string(map_.stars.size()) + " stars, " + std::to_string(map_.links.size()) +
                    " links from mind.json");
       file_time(path_, known_);
-      if (placed) save();
     } else {
       file_time(path_, known_);  // (read again only once it changes)
       if (log) log("mind space: mind.json isn't readable (" + err + "); fix it and it's read again");
@@ -232,7 +230,6 @@ void MindView::reload_if_changed() {
   map_ = std::move(m);
   chosen_ = chosen_id.empty() ? -1 : map_.find(chosen_id);
   hovered_ = -1;
-  if (map_.place_unplaced()) changed();
   dirty_ = true;
   if (log) log("mind space: mind.json read again (" + std::to_string(map_.stars.size()) + " stars)");
 }
@@ -260,7 +257,6 @@ void MindView::enter(Renderer& r) {
   if (!fitted_) fit(aspect_);
   fitted_ = true;
   dirty_ = true;
-  built_hover_ = built_chosen_ = -2;
   rebuild(r);
 }
 
@@ -273,42 +269,38 @@ void MindView::leave(Renderer& r) {
   flush();
 }
 
-View MindView::view(float aspect) const {
-  View v = View::of_camera(cam_, aspect);
-  v.floor_y = 0;  // the board
-  return v;
+View MindView::view(float aspect) const { return View::of_camera(cam_, aspect); }
+
+void MindView::look_at(Vec3 p) {
+  Vec3 d = p - cam_.pos;
+  if (length(d) < 1e-3f) return;
+  d = normalize(d);
+  cam_.yaw = std::atan2(d.x, -d.z);
+  cam_.pitch = std::clamp(std::asin(std::clamp(d.y, -1.0f, 1.0f)), -1.5f, 1.5f);
 }
 
 void MindView::fit(float aspect) {
-  float cx, cz, half;
-  map_.bounds(cx, cz, half);
-  // Each way: the board's extent across against the view's width, along against its height.
-  float lx = 1e30f, hx = -1e30f, lz = 1e30f, hz = -1e30f;
-  for (auto& s : map_.stars) lx = std::min(lx, s.x), hx = std::max(hx, s.x), lz = std::min(lz, s.z), hz = std::max(hz, s.z);
-  float hw = map_.stars.empty() ? half : (hx - lx) / 2 + 8, hd = map_.stars.empty() ? half : (hz - lz) / 2 + 8;
-  float t = std::tan(cam_.fov_y / 2);
-  float h = std::max(hd / t, hw / (t * aspect));
-  cam_.pos = {cx, std::clamp(h, 8.0f, 800.0f), cz};
-  cam_.yaw = 0;
-  cam_.pitch = kTopDown;
+  // Back from the globe until all of it is in view, looking at its centre a little from above.
+  float r = map_.outer() + 6;
+  float t = std::tan(cam_.fov_y / 2) * std::min(1.0f, aspect);
+  float d = std::clamp(r / std::sin(std::atan(t)) * 1.02f, 20.0f, 3000.0f);
+  Vec3 from = normalize(Vec3{0, 0.32f, 1});
+  cam_.pos = from * d;
+  look_at({0, 0, 0});
 }
 
-void MindView::top_down() {
-  // Straight down onto what's in the middle of the view now.
-  Vec3 f, rr, u;
-  cam_.basis(f, rr, u);
-  if (auto p = on_board({cam_.pos, f})) {
-    float h = std::max(4.0f, length(*p - cam_.pos));
-    cam_.pos = {p->x, h, p->z};
+// Where a ray points on a sphere of radius `r` round the centre: its nearer meeting, else the closest it comes.
+Vec3 MindView::on_sphere(const Ray& ray, float r) const {
+  Vec3 oc = ray.origin;
+  float b = dot(oc, ray.dir), c = dot(oc, oc) - r * r, disc = b * b - c;
+  if (disc >= 0) {
+    float t = -b - std::sqrt(disc);
+    if (t < 0) t = -b + std::sqrt(disc);
+    if (t > 0) return ray.origin + ray.dir * t;
   }
-  cam_.pitch = kTopDown;
-}
-
-std::optional<Vec3> MindView::on_board(const Ray& ray, float y) const {
-  if (std::fabs(ray.dir.y) < 1e-4f) return std::nullopt;
-  float t = (y - ray.origin.y) / ray.dir.y;
-  if (t <= 0) return std::nullopt;
-  return ray.origin + ray.dir * t;
+  float t = std::max(0.0f, -b);
+  Vec3 p = ray.origin + ray.dir * t;
+  return length(p) > 1e-3f ? normalize(p) * r : Vec3{0, 0, -r};
 }
 
 // --- each frame ---
@@ -316,6 +308,10 @@ std::optional<Vec3> MindView::on_board(const Ray& ray, float y) const {
 void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) {
   reload_if_changed();
   aspect_ = r.height() ? float(r.width()) / float(r.height()) : aspect_;
+  if (orbit_ && drag_ != Drag::Spin && drag_ != Drag::Star) {  // the globe turns slowly: once round in six minutes
+    spin_ = quat_axis_angle({0, 1, 0}, dt * 2 * kPi / 360.0f) * spin_;
+    moving_ = true;
+  }
   if (keys) {
     auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
     auto pressed = [&](int vk) {
@@ -323,21 +319,32 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
       was_down_[vk] = d;
       return d && !was;
     };
-    Vec3 flat{std::sin(cam_.yaw), 0, -std::cos(cam_.yaw)}, side{std::cos(cam_.yaw), 0, std::sin(cam_.yaw)};
+    Vec3 f, right, up;
+    cam_.basis(f, right, up);
     float ahead = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
     float across = float(key('D') || key(VK_RIGHT)) - float(key('A') || key(VK_LEFT));
     float rise = float(key(VK_SPACE) || key(VK_PRIOR)) - float(key('C') || key(VK_NEXT));
     float turn = float(key('E')) - float(key('Q'));
-    float speed = std::max(4.0f, cam_.pos.y * 0.9f) * (key(VK_SHIFT) ? 3.0f : 1.0f);
-    cam_.pos = cam_.pos + (flat * ahead + side * across) * (speed * dt);
-    cam_.pos.y = std::clamp(cam_.pos.y + rise * speed * dt, 1.5f, 800.0f);
+    // Quicker far out, slower near the stars.
+    float speed = std::max(6.0f, length(cam_.pos) * 0.45f) * (key(VK_SHIFT) ? 3.0f : 1.0f);
+    Vec3 step = (f * ahead + right * across + Vec3{0, 1, 0} * rise) * (speed * dt);
+    if (length(step) > 0) {
+      cam_.pos = cam_.pos + step;
+      if (length(cam_.pos) > 4000) cam_.pos = normalize(cam_.pos) * 4000;
+    }
     cam_.yaw += turn * 1.6f * dt;
     if (pressed('F')) fit(aspect_);
-    if (pressed('T')) top_down();
+    if (pressed('T')) look_at({0, 0, 0});
+    if (pressed('G')) {  // into the middle, looking out
+      cam_.pos = {0, 0, 0};
+      cam_.pitch = 0;
+    }
+    if (pressed('O')) orbit_ = !orbit_;
     if (pressed('H')) legend_ = !legend_;
     if (pressed('N') && pointer_.x >= 0) {
       Ray ray = r.ray_through(cam_, float(pointer_.x), float(pointer_.y));
-      if (auto p = on_board(ray)) add_star(hwnd, StarKind::Task, *p);
+      if (int s = map_.pick(ray, spin_); s >= 0) add_star(hwnd, StarKind::Task, {}, map_.stars[size_t(s)].id);
+      else add_star(hwnd, StarKind::Project, on_sphere(ray, kMindCore));
     }
     if (pressed(VK_F2) && chosen_ >= 0) rename(hwnd, chosen_);
     if (pressed(VK_DELETE) && chosen_ >= 0 && chosen_ < (int)map_.stars.size()) {
@@ -360,7 +367,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
   }
   rebuild(r);
 
-  // What's drawn besides the stars: their names, the links, the legend.
+  // Names under the stars, facing you; the legend in the corner.
   Vec3 f, right, up;
   cam_.basis(f, right, up);
   labels_.clear();
@@ -368,6 +375,9 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
   labels_.reserve(map_.stars.size() + 1);
   for (size_t i = 0; i < map_.stars.size(); ++i) {
     const Star& s = map_.stars[i];
+    Vec3 c = rotate(spin_, s.pos);
+    float dist = length(c - cam_.pos);
+    if (dot(c - cam_.pos, f) < 0) continue;  // behind you
     bool close_by = int(i) == hovered_ || int(i) == chosen_;
     std::wstring body = std::wstring(status_label(s.status)) + L" " + kind_label(s.kind);
     if (!s.note.empty()) body += L"  ·  " + w(s.note);
@@ -375,27 +385,29 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     Panel p;
     p.exe = "mind";
     p.width = s.kind == StarKind::Goal ? 8.4f : s.kind == StarKind::Project ? 7.4f : s.kind == StarKind::Idea ? 4.6f : 5.6f;
-    if (close_by) p.width *= 1.15f;
+    // Far off, names grow a little so the far side of the globe still reads; never past twice their size.
+    p.width *= std::clamp(dist / 70.0f, 1.0f, 2.0f) * (close_by ? 1.15f : 1.0f);
     auto* pic = cards.get(w(s.title), body, status_srgb(s.status), p.aspect);
     float r_ = star_radius(s.kind);
-    Vec3 centre = s.core() - up * (r_ * 1.15f + 0.4f + p.panel_height() / 2);
+    Vec3 centre = c - up * (r_ * 1.15f + 0.4f + p.panel_height() / 2);
     p.set_pose(centre, f * -1.0f, {std::sin(cam_.yaw), 0, -std::cos(cam_.yaw)});
     labels_.push_back(p);
     pics.push_back(pic);
   }
-  if (legend_) {  // in the corner of the view, as if held up in front of you
+  if (legend_) {
     Panel p;
     p.exe = "mind";
     auto* pic = cards.get(
         L"Mind space",
         L"Green active · amber waiting · red blocked · blue planned · lavender idea · teal done "
-        L"· grey dropped\nLines: white part of · orange needs · gold leads to · blue relates "
-        L"(brighter at the end it points to)\nWASD fly · Space/C up/down · Q/E turn · wheel zoom · drag "
-        L"a star to move it · Ctrl+drag star to star to link · right-click for more · N new star · F "
-        L"see all · H hide this · Home back",
+        L"· grey dropped\nInnermost: a project's base · each layer out: a layer deeper\nLines: white part of "
+        L"· orange needs · gold leads to · blue relates\nWASD fly · Space/C up/down · wheel zoom "
+        L"· right-drag look · drag space to turn the globe · drag a star round its shell · Ctrl+drag "
+        L"star to star to link · right-click for more · N new star · F see all · T face the middle "
+        L"· G go to the middle · O orbit on/off · H hide this · Home back",
         0xC08CFF, p.aspect);
     float d = 2.0f, t = std::tan(cam_.fov_y / 2);
-    p.width = 0.95f * d * t;  // about a quarter of the view's width on a wide monitor
+    p.width = 0.95f * d * t;
     Vec3 centre = cam_.pos + f * d - right * (d * t * aspect_ - p.width / 2 - 0.04f * d) -
                   up * (d * t - p.panel_height() / 2 - 0.04f * d);
     p.set_pose(centre, f * -1.0f, {std::sin(cam_.yaw), 0, -std::cos(cam_.yaw)});
@@ -411,36 +423,45 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     draws_.push_back(d);
   }
   beams_.clear();
-  for (auto& l : mind_lines(map_, hovered_ >= 0 ? hovered_ : chosen_)) {
+  for (auto& l : mind_lines(map_, hovered_ >= 0 ? hovered_ : chosen_, spin_)) {
     Beam b;
-    b.from = l.from, b.to = l.to, b.width = l.width;
+    b.from = l.from, b.to = l.to;
+    // Lines keep a visible width far off (a beam is metres wide).
+    float far = length((l.from + l.to) * 0.5f - cam_.pos);
+    b.width = l.width * std::clamp(far / 60.0f, 1.0f, 3.0f);
     for (int k = 0; k < 4; ++k) b.rgba[k] = l.rgba[k];
     b.behind = true;
     beams_.push_back(b);
   }
   if (drag_ == Drag::Link && link_to_ && drag_star_ >= 0 && drag_star_ < (int)map_.stars.size()) {
     Beam b;
-    b.from = map_.stars[size_t(drag_star_)].core();
+    b.from = rotate(spin_, map_.stars[size_t(drag_star_)].pos);
     b.to = *link_to_;
-    b.width = 0.14f;
+    b.width = 0.3f;
     b.rgba[0] = 1, b.rgba[1] = 1, b.rgba[2] = 1, b.rgba[3] = 0.9f;
     beams_.push_back(b);
   }
 }
 
 void MindView::rebuild(Renderer& r) {
-  if (!dirty_ && built_hover_ == hovered_ && built_chosen_ == chosen_) return;
-  scene_ = mind_scene(map_, hovered_, chosen_);
+  // The stars face you, so they're made again whenever you or the globe move (a few thousand triangles).
+  Vec3 f, right, up;
+  cam_.basis(f, right, up);
+  bool same_view = length(cam_.pos - built_pos_) < 1e-4f && std::fabs(cam_.yaw - built_yaw_) < 1e-5f &&
+                   std::fabs(cam_.pitch - built_pitch_) < 1e-5f;
+  if (!dirty_ && !moving_ && same_view && built_hover_ == hovered_ && built_chosen_ == chosen_) return;
+  scene_ = mind_scene(map_, hovered_, chosen_, spin_, right, up);
   if (on_) r.set_scene(scene_.indices.empty() ? nullptr : &scene_, L"");
-  dirty_ = false;
+  dirty_ = moving_ = false;
   built_hover_ = hovered_, built_chosen_ = chosen_;
+  built_pos_ = cam_.pos, built_yaw_ = cam_.yaw, built_pitch_ = cam_.pitch;
 }
 
 // --- the mouse ---
 
 void MindView::hover_at(POINT local, Renderer& r) {
   pointer_ = local;
-  hovered_ = map_.pick(r.ray_through(cam_, float(local.x), float(local.y)));
+  hovered_ = map_.pick(r.ray_through(cam_, float(local.x), float(local.y)), spin_);
 }
 
 void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r,
@@ -448,16 +469,13 @@ void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r
   Ray ray = r.ray_through(cam_, float(local.x), float(local.y));
   bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0;
   if (msg == WM_MOUSEWHEEL && drag_ == Drag::None) {
-    // Towards the point under the pointer (or away from it), like a map.
+    // Towards what's under the pointer (a star, else the globe's surface there), or away from it.
     float steps = float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
     Vec3 target;
-    if (int s = map_.pick(ray); s >= 0) target = map_.stars[size_t(s)].core();
-    else if (auto p = on_board(ray)) target = *p;
-    else target = cam_.pos + ray.dir * 20.0f;
-    Vec3 to = cam_.pos - target;
-    float k = std::pow(0.8f, steps);
-    Vec3 next = target + to * k;
-    if (next.y < 1.5f || next.y > 800.0f || length(next - target) < 1.0f) return;
+    if (int s = map_.pick(ray, spin_); s >= 0) target = rotate(spin_, map_.stars[size_t(s)].pos);
+    else target = ray.origin + ray.dir * std::max(8.0f, std::fabs(length(cam_.pos) - kMindCore));
+    Vec3 next = target + (cam_.pos - target) * std::pow(0.8f, steps);
+    if (length(next - target) < 3.0f || length(next) > 4000) return;
     cam_.pos = next;
     return;
   }
@@ -465,26 +483,36 @@ void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r
     case WM_MOUSEMOVE: {
       int dx = local.x - down_.x, dy = local.y - down_.y;
       if (std::abs(dx) + std::abs(dy) > 4) moved_ = true;
-      if (drag_ == Drag::Pan) {
-        if (auto p = on_board(ray)) {
-          Vec3 d = grab_ - *p;
-          cam_.pos.x += d.x, cam_.pos.z += d.z;
-        }
+      if (drag_ == Drag::Spin) {
+        // Turn the globe as if your pointer held it: across turns it round your up, up and down round your right.
+        Vec3 f, right, up;
+        cam_.basis(f, right, up);
+        int mx = local.x - last_.x, my = local.y - last_.y;
+        last_ = local;
+        Quat q = quat_axis_angle(up, float(mx) * 0.005f) * quat_axis_angle(right, float(my) * 0.005f);
+        spin_ = q * spin_;
+        moving_ = true;
       } else if (drag_ == Drag::Star && drag_star_ >= 0 && drag_star_ < (int)map_.stars.size()) {
-        if (auto p = on_board(ray, kStarHeight); p && moved_) {
+        if (moved_) {  // round its own shell, under the pointer
           Star& s = map_.stars[size_t(drag_star_)];
-          s.x = p->x + grab_.x, s.z = p->z + grab_.z;
-          s.placed = true;
+          Vec3 at = on_sphere(ray, length(s.pos));
+          lon_lat_of(rotate(conjugate(spin_), at), s.lon, s.lat);
+          s.pinned = true;
+          map_.layout();
           changed();
         }
       } else if (drag_ == Drag::Link) {
         hover_at(local, r);
-        if (hovered_ >= 0 && hovered_ != drag_star_) link_to_ = map_.stars[size_t(hovered_)].core();
-        else link_to_ = on_board(ray, kStarHeight);
+        if (hovered_ >= 0 && hovered_ != drag_star_) {
+          link_to_ = rotate(spin_, map_.stars[size_t(hovered_)].pos);
+        } else {
+          float shell = drag_star_ >= 0 ? map_.shell_of(drag_star_) : kMindCore;
+          link_to_ = on_sphere(ray, shell);
+        }
         return;
       } else if (drag_ == Drag::Look) {
         cam_.yaw = look_yaw_ + float(dx) * 0.004f;
-        cam_.pitch = std::clamp(look_pitch_ - float(dy) * 0.004f, kTopDown, 0.6f);
+        cam_.pitch = std::clamp(look_pitch_ - float(dy) * 0.004f, -1.5f, 1.5f);
       }
       if (drag_ == Drag::None) hover_at(local, r);
       return;
@@ -492,7 +520,7 @@ void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r
     case WM_LBUTTONDOWN: {
       take_keys();
       SetCapture(hwnd);
-      down_ = local;
+      down_ = last_ = local;
       moved_ = false;
       hover_at(local, r);
       DWORD now = GetTickCount();
@@ -507,21 +535,11 @@ void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r
       if (hovered_ >= 0) {
         chosen_ = hovered_;
         drag_star_ = hovered_;
-        if (ctrl) {
-          drag_ = Drag::Link;
-          link_to_.reset();
-        } else {
-          drag_ = Drag::Star;
-          const Star& s = map_.stars[size_t(hovered_)];
-          Vec3 at = on_board(ray, kStarHeight).value_or(s.core());
-          grab_ = {s.x - at.x, 0, s.z - at.z};
-        }
+        drag_ = ctrl ? Drag::Link : Drag::Star;
+        link_to_.reset();
       } else {
         chosen_ = -1;
-        if (auto p = on_board(ray)) {
-          grab_ = *p;
-          drag_ = Drag::Pan;
-        }
+        drag_ = Drag::Spin;
       }
       return;
     }
@@ -542,7 +560,7 @@ void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r
     case WM_MBUTTONDOWN:
       take_keys();
       SetCapture(hwnd);
-      down_ = local;
+      down_ = last_ = local;
       moved_ = false;
       drag_ = Drag::Look;
       look_yaw_ = cam_.yaw, look_pitch_ = cam_.pitch;
@@ -578,13 +596,13 @@ void MindView::add_star(HWND hwnd, StarKind kind, Vec3 at, const std::string& pa
   s.id = map_.new_id(s.title);
   s.kind = kind;
   s.status = kind == StarKind::Idea ? StarStatus::Idea : StarStatus::Planned;
-  s.x = at.x, s.z = at.z;
-  s.placed = part_of.empty();
-  map_.stars.push_back(s);
-  if (!part_of.empty()) {
-    map_.links.push_back({s.id, part_of, LinkKind::Part});
-    map_.place_unplaced();
+  if (part_of.empty() && length(at) > 1e-3f) {  // a base, the way she pointed (in the globe's own turn)
+    lon_lat_of(rotate(conjugate(spin_), at), s.lon, s.lat);
+    s.pinned = true;
   }
+  map_.stars.push_back(s);
+  if (!part_of.empty()) map_.links.push_back({s.id, part_of, LinkKind::Part});
+  map_.layout();
   chosen_ = int(map_.stars.size()) - 1;
   changed();
   if (log) log("mind space: added " + s.id);
@@ -659,6 +677,7 @@ void MindView::star_menu(HWND hwnd, int i, POINT local, Renderer& r) {
   AppendMenuW(m, MF_STRING, kSubtask, L"Add a subtask...");
   AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Link: Ctrl+drag onto another star");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  if (s.pinned) AppendMenuW(m, MF_STRING, kUnpin, L"Let it find its own place");
   AppendMenuW(m, MF_STRING, kDelete, L"Remove\tDelete");
   UINT cmd = track(hwnd, m);
   if (i >= (int)map_.stars.size() || map_.stars[size_t(i)].id != s.id) return;  // (the file changed meanwhile)
@@ -680,7 +699,11 @@ void MindView::star_menu(HWND hwnd, int i, POINT local, Renderer& r) {
   } else if (cmd == kOpen) {
     open_star(hwnd, i);
   } else if (cmd == kSubtask) {
-    add_star(hwnd, StarKind::Task, t.core(), t.id);
+    add_star(hwnd, StarKind::Task, {}, t.id);
+  } else if (cmd == kUnpin) {
+    map_.stars[size_t(i)].pinned = false;
+    map_.layout();
+    changed();
   } else if (cmd == kDelete) {
     map_.remove_star(t.id);
     chosen_ = hovered_ = -1;
@@ -689,24 +712,26 @@ void MindView::star_menu(HWND hwnd, int i, POINT local, Renderer& r) {
 }
 
 void MindView::board_menu(HWND hwnd, POINT local, Renderer& r) {
-  std::optional<Vec3> at = on_board(r.ray_through(cam_, float(local.x), float(local.y)));
+  Vec3 at = on_sphere(r.ray_through(cam_, float(local.x), float(local.y)), kMindCore);
   HMENU m = CreatePopupMenu();
-  UINT here = at ? 0 : MF_GRAYED;
-  AppendMenuW(m, MF_STRING | here, kAdd + UINT(StarKind::Project), L"A project here...");
-  AppendMenuW(m, MF_STRING | here, kAdd + UINT(StarKind::Task), L"A subtask here...\tN");
-  AppendMenuW(m, MF_STRING | here, kAdd + UINT(StarKind::Goal), L"A goal here...");
-  AppendMenuW(m, MF_STRING | here, kAdd + UINT(StarKind::Idea), L"An idea here...");
+  AppendMenuW(m, MF_STRING, kAdd + UINT(StarKind::Project), L"A project this way...\tN");
+  AppendMenuW(m, MF_STRING, kAdd + UINT(StarKind::Goal), L"A goal this way...");
+  AppendMenuW(m, MF_STRING, kAdd + UINT(StarKind::Idea), L"An idea this way...");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(m, MF_STRING, kFit, L"See everything\tF");
-  AppendMenuW(m, MF_STRING, kTop, L"Look straight down\tT");
+  AppendMenuW(m, MF_STRING, kTop, L"Face the middle\tT");
+  AppendMenuW(m, MF_STRING, kCentre, L"Go to the middle\tG");
+  AppendMenuW(m, MF_STRING | (orbit_ ? MF_CHECKED : 0), kOrbit, L"Slowly turning\tO");
   AppendMenuW(m, MF_STRING | (legend_ ? MF_CHECKED : 0), kLegend, L"The legend\tH");
   AppendMenuW(m, MF_STRING, kEdit, L"Edit the map (mind.json)");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(m, MF_STRING, kLeave, L"Back to the city\tHome");
   UINT cmd = track(hwnd, m);
-  if (cmd >= kAdd && cmd <= kAdd + UINT(StarKind::Idea) && at) add_star(hwnd, StarKind(cmd - kAdd), *at);
+  if (cmd >= kAdd && cmd <= kAdd + UINT(StarKind::Idea)) add_star(hwnd, StarKind(cmd - kAdd), at);
   else if (cmd == kFit) fit(aspect_);
-  else if (cmd == kTop) top_down();
+  else if (cmd == kTop) look_at({0, 0, 0});
+  else if (cmd == kCentre) cam_.pos = {0, 0, 0}, cam_.pitch = 0;
+  else if (cmd == kOrbit) orbit_ = !orbit_;
   else if (cmd == kLegend) legend_ = !legend_;
   else if (cmd == kEdit) {
     flush();

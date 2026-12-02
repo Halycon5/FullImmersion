@@ -1,14 +1,16 @@
-// The mind space on the monitor: Home (or Ctrl+Alt+Home) swaps the city for a board of stars seen from above,
-// one for each project, subtask, goal and idea in %APPDATA%\FullImmersion\mind.json (src/core/mind.h), linked
-// to show how they relate and coloured by how each stands. Fly round it freely and edit it in place:
+// The mind space on the monitor: Home (or Ctrl+Alt+Home) swaps the city for a globe of stars round an empty
+// centre, one for each project, subtask, goal and idea in %APPDATA%\FullImmersion\mind.json (src/core/mind.h):
+// bases on the innermost shell, each layer deeper further out, linked by arcs, coloured by how each stands. It
+// turns slowly. Fly round and through it freely and edit it in place:
 //
-//   WASD / arrows   fly over the board (Shift: faster)        Space / C   up / down     Q / E   turn
-//   wheel           towards or away from the pointer          F           see everything  T   look straight down
-//   drag a star     move it                                   drag empty  slide the board
+//   WASD / arrows   fly where you look (Shift: faster)      Space / C   up / down     Q / E   turn
+//   wheel           towards or away from the pointer        right-drag  look round
+//   drag space      turn the globe                          drag a star  move it round its shell
 //   Ctrl+drag       from one star onto another: link them (a menu asks how; again to change or remove it)
-//   right-drag      look round                                right-click a star or the board: everything else
-//   double-click    open what the star points to (else rename it)    N   a new star at the pointer
-//   F2 rename the chosen star      Delete remove it      H   the legend      Home / Esc   back to the city
+//   right-click a star or space: everything else            double-click  open what the star points to
+//   N  a new star at the pointer (on a star: its subtask)   F2 rename   Delete remove
+//   F  see everything   T  face the middle   G  go to the middle   O  turning on/off   H  the legend
+//   Home / Esc  back to the city
 //
 // The file is read again whenever it changes on disk, so Milk's edits and agents' show up at once.
 #pragma once
@@ -50,15 +52,15 @@ class MindView {
   std::wstring path() const { return path_; }
 
  private:
-  enum class Drag { None, Pan, Star, Link, Look };
+  enum class Drag { None, Spin, Star, Link, Look };
   void fit(float aspect);
-  void top_down();
+  void look_at(Vec3 p);
+  Vec3 on_sphere(const Ray& ray, float r) const;
   void changed();  // the map changed here: save soon, draw again
   void save();
   void reload_if_changed();
   void rebuild(Renderer& r);
   void hover_at(POINT local, Renderer& r);
-  std::optional<Vec3> on_board(const Ray& ray, float y = 0) const;
   void star_menu(HWND hwnd, int i, POINT local, Renderer& r);
   void board_menu(HWND hwnd, POINT local, Renderer& r);
   void link_menu(HWND hwnd, int from, int to);
@@ -71,22 +73,24 @@ class MindView {
   FILETIME known_{};    // the file's time as we last read or wrote it
   double checked_ = 0, save_at_ = 0;
   bool save_due_ = false;
-  bool on_ = false, leave_ = false, dirty_ = true, fitted_ = false;
-  bool legend_ = true;
+  bool on_ = false, leave_ = false, dirty_ = true, fitted_ = false, moving_ = false;
+  bool legend_ = true, orbit_ = true;
   Camera cam_;
+  Quat spin_;           // how far the globe has turned
   float aspect_ = 16.f / 9.f;
   int hovered_ = -1, chosen_ = -1;
   int built_hover_ = -2, built_chosen_ = -2;
+  Vec3 built_pos_;
+  float built_yaw_ = 0, built_pitch_ = 0;
   Scene scene_;
   std::vector<Panel> labels_;
   std::vector<PanelDraw> draws_;
   std::vector<Beam> beams_;
   // the mouse
   Drag drag_ = Drag::None;
-  POINT down_{};
+  POINT down_{}, last_{};
   bool moved_ = false;
   int drag_star_ = -1;
-  Vec3 grab_;                 // the board's point under the pointer (pan), or the star's offset from it (star)
   float look_yaw_ = 0, look_pitch_ = 0;
   std::optional<Vec3> link_to_;  // the rubber band's end while linking
   POINT pointer_{-1, -1};
