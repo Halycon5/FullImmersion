@@ -11,7 +11,8 @@ The plan: [FullImmersion: architecture and MVP plan](https://claude.ai/artifact/
 
 | Do | How |
 |---|---|
-| Pin a window | Right-click empty space, then **Pin a window** |
+| Spawn menu | **Tab** (after clicking empty space) or right-click empty space: categories down the side, a search, and tiles for your windows, your screens, the TV, the boards, the shops, every shop's programs and the room's settings. Click a tile and it comes to your hand; click again to put it down (the wheel takes it nearer or further). Esc, Tab or a click outside closes it |
+| Pin a window | Spawn menu, **Windows**, its tile |
 | Use a window | Just point at it: click, scroll, right-click and type as usual |
 | Move a panel | Drag the bar under it |
 | Resize a panel | Scroll on the bar (Shift+scroll: nearer or farther) |
@@ -39,6 +40,15 @@ the monitor mirrors what you see; right-click it to pin a window or quit.
 
 The cursor follows the hand that last clicked. A window partly off screen is slid on when you point into the
 part that's off, so the click lands. The log notes frames per second and our own time per frame every 5 s.
+
+**Claude artifacts in the room**: right-click empty space, **Claude artifacts**: your gallery on claude.ai, the
+link you copied, or one you opened lately. Each opens on a panel of its own, a real web page (Edge WebView2) you
+point at, click, scroll and type into like any window; a link that opens a new tab opens on a panel beside it.
+Sign in to claude.ai once in one of them (it's remembered in `%APPDATA%\FullImmersion\web`). Right-click its
+bar: Reload (F5 works too, for an artifact just republished), Back, page size, copy its link, open it in your
+browser, Close. Panels keep their page in the layout and open again next time. Agents can put one up with
+`POST /artifact {url}` (`room_artifact` over MCP; claude.ai links only). The pages' windows sit off the side of the
+desktop and off the taskbar, and Chromium is told not to stop drawing them while covered.
 
 **M3, agents in the room** (any mode): agents come in through a door on `127.0.0.1` (port 7717 up; port and a
 fresh token in `%APPDATA%\FullImmersion\agent_door.json` each time the room starts). They can read the scene,
@@ -70,6 +80,20 @@ window is wide.
 
 The pose is `src/core/phone.h` (tested in `fi_tests`); finding and capturing Discord is `src/app/phone_screen.h`.
 
+**Moving things** (any mode): everything standing in the city has a handle under it, as a panel does: the TV,
+the bank and task boards (and any other board), and each shop's board. Grab the handle (click and drag, or the
+trigger or grip in the headset) and carry it; the wheel (or the stick) pushes it away or brings it near; pressed
+against a wall, a table or a ceiling it lies flat on it. Let go and it stays there, next time too (the TV in
+`tv.txt`, boards in the boards folder's `places.json`, shops in `shops.json`). The spawn menu's **Room**, **Tidy my
+screens**, puts every window panel in neat rows ahead of you.
+
+**Live editing**: no restart for a change. FullImmersion runs from a copy of itself (in
+`%LOCALAPPDATA%\FullImmersion\run`), so the exe you started can be rebuilt while you're in the room; once the new
+one is written, it starts by itself, where you stood (third person, zoom and the room hidden or shown, too), and the
+old one closes. Files are read again a second after they're saved: `layout.json` (its screens and scene; where you
+stand is kept), the city's map and textures, the footsteps, the NPCs' body, `shops.json`, the boards and your RZ
+look. `--no-live` (or `FI_NO_LIVE` set) runs it in place as before.
+
 **Shops** (any mode): signs standing round the city, each a menu board of programs, folders, links and scripts.
 Point at a line and click (or pull the trigger): it opens, and the window it opens comes up as a panel in front
 of you. The list is yours, in `%APPDATA%\FullImmersion\shops.json`, written with a starter set the first time
@@ -79,7 +103,7 @@ it; the format is at the top of `src/core/shops.h`.
 | Do | How |
 |---|---|
 | Open something | Click its line on a shop's board |
-| Move a shop | Stand where you want it, right-click empty space, **Shops**, **Put ... here** |
+| Move a shop | Spawn menu, **Things**, its tile: it comes to your hand |
 | Change what's sold | **Shops**, **Edit the shop list**: add a line with `name` and `run` (a program, folder, link or script) |
 | Add a script | Drop a `.ps1`, `.bat`, `.cmd`, `.py` or `.js` in `%APPDATA%\FullImmersion\scripts`: it shows on the Script Kiosk |
 

@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstring>
 #include <functional>
+#include <sstream>
 
 namespace fi {
 
@@ -466,6 +467,85 @@ std::vector<TaskInfo> TaskBoard::all() const {
   std::vector<TaskInfo> out = reported;
   out.insert(out.end(), from_file.begin(), from_file.end());
   return out;
+}
+
+}  // namespace fi
+
+namespace fi {
+
+LookExtras look_extras(const std::string& text) {
+  LookExtras x;
+  std::istringstream in(text);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    std::istringstream ls(line);
+    std::string key, rest;
+    ls >> key;
+    std::getline(ls >> std::ws, rest);
+    if (key == "accent") {
+      std::string h = rest.substr(0, rest.find(' '));
+      if (!h.empty() && h[0] == '#') h = h.substr(1);
+      if (h.size() == 6 && h.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) x.accent = "#" + h;
+    } else if (key == "motto") {
+      x.motto = rest.substr(0, 120);
+    } else if (key == "pace") {
+      try {
+        x.pace = std::clamp(std::stof(rest), 0.8f, 2.0f);
+      } catch (...) {
+      }
+    } else if (key == "hangout") {
+      std::string k = to_lower(rest.substr(0, rest.find(' ')));
+      auto& ks = task_kinds();
+      if (k != "claude" && std::find(ks.begin(), ks.end(), k) != ks.end()) x.hangout = k;
+    }
+  }
+  return x;
+}
+
+bool read_crew(const std::string& text, double now, std::vector<TaskInfo>& out) {
+  json::Value v;
+  if (!json::parse(text, v)) return false;
+  const json::Value* agents = v.get("agents");
+  if (!agents || agents->kind != json::Value::Kind::Array) return false;
+  for (auto& a : agents->a) {
+    std::string id = a.str("id");
+    if (id.empty() || id.find_first_of("\\/:*?\"<>|") != std::string::npos) continue;
+    std::string state = to_lower(a.str("state", "idle"));
+    if (state == "offline") continue;
+    std::string doing = a.str("doing"), goal = a.str("goal"), role = a.str("role");
+    if (doing.rfind("idle", 0) == 0 || doing.rfind("Idle", 0) == 0) {
+      if (state == "working") state = "idle";
+    }
+    TaskInfo t;
+    t.id = "sb:" + id;
+    t.name = a.str("name", id);
+    t.title = !doing.empty() && state != "idle" ? doing : !goal.empty() ? goal : role;
+    if (t.title.size() > 160) t.title = t.title.substr(0, 157) + "...";
+    t.state = state;
+    t.says = doing;
+    t.kind = kind_of(goal + " " + role);
+    t.source = "switchboard";
+    t.look = id;
+    t.seen_ms = now;
+    std::string acc = a.str("accent");
+    if (acc.size() == 7 && acc[0] == '#') t.accent = acc;
+    if (const json::Value* ts = a.get("tasks"); ts && ts->kind == json::Value::Kind::Array) {
+      int n = 0;
+      for (auto& k : ts->a)
+        if (!done_state(k.str("state"))) ++n;
+      if (n) t.says += (t.says.empty() ? "" : "\n") + std::to_string(n) + (n == 1 ? " task open" : " tasks open");
+    }
+    out.push_back(t);
+  }
+  return true;
+}
+
+bool is_tfc(const TaskInfo& t) {
+  std::string s = " " + to_lower(t.where + " " + t.name + " " + t.title) + " ";
+  for (char& c : s)
+    if (!std::isalnum((unsigned char)c)) c = ' ';
+  return s.find(" tfc ") != std::string::npos;
 }
 
 }  // namespace fi

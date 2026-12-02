@@ -1,6 +1,7 @@
 // The shops in the room (see src/core/shops.h): their boards drawn with GDI, pointed at and clicked, the lines
 // opened with ShellExecute, and the window each one opens pinned in front of you as a panel.
 #pragma once
+#include "app/launch.h"
 #include "app/renderer.h"
 #include "common/desktop.h"
 #include "core/room.h"
@@ -54,6 +55,12 @@ class ShopFront {
 
   const std::vector<Shop>& shops() const { return shops_; }
   void put_here(int shop, const ShopPlace& where);  // moves a shop and saves the list
+  // Carried by hand: each board's panel (as drawn), moved live to a pose, then saved where it was let go.
+  const Panel* board_panel(int shop) const {
+    return shop >= 0 && shop < (int)boards_.size() ? &boards_[shop].panel : nullptr;
+  }
+  void move_live(int shop, Vec3 centre, Vec3 out);
+  void let_go(int shop);
   std::wstring path() const { return dir_ + L"\\shops.json"; }
   std::string json() const { return shops_to_json(shops_, true); }  // for agents: GET /shops
   bool map() const { return map_; }
@@ -70,12 +77,6 @@ class ShopFront {
     winrt::com_ptr<ID3D11Texture2D> tex;
     winrt::com_ptr<ID3D11ShaderResourceView> srv;
     bool used = true;
-  };
-  struct Pending {  // a line just opened: its window, when it comes, is pinned
-    std::string name, exe;
-    DWORD pid = 0;
-    std::set<uint64_t> before;  // the windows open before
-    double at = 0;
   };
   void load();
   void list_scripts();
@@ -99,8 +100,8 @@ class ShopFront {
     double until = 0;
   };
   std::map<int, Said> said_;
-  std::vector<Pending> pending_;
-  double checked_at_ = -1e9, pending_at_ = 0;
+  PinWatch watch_;
+  double checked_at_ = -1e9;
   int64_t file_time_ = -1;
   bool map_ = false;
   Vec3 spawn_;

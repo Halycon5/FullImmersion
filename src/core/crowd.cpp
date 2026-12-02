@@ -13,6 +13,7 @@ float wrap(float a) {
 }
 float yaw_to(Vec3 from, Vec3 to) { return std::atan2(to.x - from.x, -(to.z - from.z)); }
 float flat(Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.z - b.z); }
+bool is_idle(const TaskInfo& t) { return to_lower(t.state) == "idle"; }
 
 }  // namespace
 
@@ -33,15 +34,9 @@ const char* spot_label(const std::string& k) {
   if (k == "finance") return "the bank";
   if (k == "game") return "the arcade";
   if (k == "claude") return "everywhere";
+  if (k == "any") return "the workspot";
+  if (k == "entrance") return "the entrance";
   return "the plaza";
-}
-
-const Spot* Crowd::spot_for(const std::string& kind) const {
-  for (auto& s : spots)
-    if (s.kind == kind) return &s;
-  for (auto& s : spots)
-    if (s.kind == "chat") return &s;
-  return spots.empty() ? nullptr : &spots[0];
 }
 
 int Crowd::find(const std::string& id) const {
@@ -50,57 +45,100 @@ int Crowd::find(const std::string& id) const {
   return -1;
 }
 
-// Round its spot, each on its own place: a ring of five near it, then a wider one.
-void Crowd::place_round(Npc& n, const Spot& s) {
-  int k = n.slot;
-  float ring = k < 5 ? 1.1f : 2.0f;
-  float a = float(k % 5) * (2 * kPi / 5) + (k < 5 ? 0 : kPi / 5) + float(n.seed % 7) * 0.05f;
-  n.goal = s.at + Vec3{std::sin(a) * ring, 0, -std::cos(a) * ring};
-  n.face = yaw_to(n.goal, s.at);  // facing in, to what they're working at
+std::vector<int> Crowd::spots_for(const std::string& kind) const {
+  bool any_mine = std::any_of(spots.begin(), spots.end(), [](const Spot& s) { return s.mine && s.kind != "entrance"; });
+  std::vector<int> out;
+  auto take = [&](auto keep) {
+    for (int i = 0; i < (int)spots.size(); ++i)
+      if (spots[i].kind != "entrance" && spots[i].mine == any_mine && keep(spots[i])) out.push_back(i);
+    return !out.empty();
+  };
+  if (take([&](const Spot& s) { return s.kind == kind; })) return out;
+  if (take([&](const Spot& s) { return s.kind == (any_mine ? "any" : "chat"); })) return out;
+  take([](const Spot&) { return true; });
+  return out;
 }
 
-void Crowd::aim(Npc& n, Vec3 milk) {
-  if (n.claude) return;  // Claude picks its own way (step)
-  if (n.mode == Npc::Mode::Leaving) return;
-  if (waiting_state(n.task.state)) {
-    // Over to Milk, in a half ring in front of where she is, each in its own place.
-    int k = 0;
-    for (auto& o : npcs)
-      if (&o != &n && !o.claude && o.mode == Npc::Mode::Coming && o.slot < n.slot) ++k;
-    float a = (float(k) - 1) * 0.7f + float(n.seed % 5) * 0.03f;
-    Vec3 want = milk + Vec3{std::sin(a) * 1.5f, 0, -std::cos(a) * 1.5f};
-    if (n.mode != Npc::Mode::Coming || flat(n.goal, milk) > 3.0f) {
-      n.goal = want;
-      n.mode = Npc::Mode::Coming;
-    }
-    n.face = yaw_to(n.goal, milk);
-    n.pace = 1.6f;
-    return;
-  }
-  const Spot* s = spot_for(n.task.kind);
+Vec3 Crowd::entrance(Vec3 milk) const {
+  for (auto& s : spots)
+    if (s.kind == "entrance" && s.mine) return s.at;
+  for (auto& s : spots)
+    if (s.kind == "entrance") return s.at;
+  return milk + Vec3{0, 0, 6};
+}
+
+Vec3 Crowd::on_floor(Vec3 p, float within) const {
+  Vec3 out;
+  if (nav_ && !nav_->empty() && nav_->nearest(p, out, within)) return out;
+  return p;
+}
+
+float Crowd::pace_of(const Npc& n, float usual) const {
+  auto it = n.task.look.empty() ? extras.end() : extras.find(n.task.look);
+  return it != extras.end() && it->second.pace > 0 ? usual * it->second.pace / 1.3f : usual;
+}
+
+void Crowd::choose_spot(Npc& n) {
+  auto it = n.task.look.empty() ? extras.end() : extras.find(n.task.look);
+  auto list = spots_for(it != extras.end() && !it->second.hangout.empty() ? it->second.hangout : n.task.kind);
+  n.spot = list.empty() ? -1 : list[n.seed % list.size()];
+  // Its place there: the lowest free one among those sharing it.
+  std::vector<int> taken;
+  for (auto& o : npcs)
+    if (&o != &n && !o.claude && o.spot == n.spot && o.mode != Npc::Mode::Leaving) taken.push_back(o.slot);
+  n.slot = 0;
+  while (std::find(taken.begin(), taken.end(), n.slot) != taken.end()) ++n.slot;
+}
+
+// Its own place in its workspot: spread round inside it (a sunflower's seeds), on the floor, facing the middle.
+void Crowd::place_in(Npc& n) {
+  const Spot* s = spot_of(n);
   if (!s) {
     n.goal = n.feet;
     return;
   }
-  Vec3 before = n.goal;
-  place_round(n, *s);
-  if (n.mode == Npc::Mode::Coming || flat(before, n.goal) > 0.5f) n.mode = Npc::Mode::Going;
-  n.pace = 1.3f;
+  float k = float(n.slot);
+  float r = std::min(s->radius, 0.75f * std::sqrt(k + 0.6f)) + 0.0f;
+  float a = k * 2.39996f + float(n.seed % 7) * 0.05f;
+  n.goal = on_floor(s->at + Vec3{std::sin(a) * r, 0, -std::cos(a) * r}, s->radius + 1.5f);
+  n.face = flat(n.goal, s->at) > 0.2f ? yaw_to(n.goal, s->at) : float(n.seed % 628) / 100.0f;
+}
+
+void Crowd::aim(Npc& n, Vec3 milk) {
+  if (n.claude || n.mode == Npc::Mode::Leaving) return;
+  if (waiting_state(n.task.state)) {
+    // Over to Milk, in a half ring in front of her, each in its own place.
+    int k = 0;
+    for (auto& o : npcs)
+      if (&o != &n && !o.claude && o.mode == Npc::Mode::Coming && o.slot < n.slot) ++k;
+    float a = (float(k) - 1) * 0.7f + float(n.seed % 5) * 0.03f;
+    if (n.mode != Npc::Mode::Coming || flat(n.goal, milk) > 3.0f) {
+      n.goal = on_floor(milk + Vec3{std::sin(a) * 1.5f, 0, -std::cos(a) * 1.5f}, 3.0f);
+      n.mode = Npc::Mode::Coming;
+    }
+    n.face = yaw_to(n.goal, milk);
+    n.pace = pace_of(n, 1.6f);
+    return;
+  }
+  if (n.spot < 0 || n.spot >= (int)spots.size()) choose_spot(n);
+  place_in(n);
+  n.mode = Npc::Mode::Going;
+  n.pace = pace_of(n, 1.3f);
 }
 
 void Crowd::reaim(Vec3 milk) {
   for (auto& n : npcs)
+    if (!n.claude && n.mode != Npc::Mode::Leaving) n.spot = -1;
+  for (auto& n : npcs)
     if (!n.claude && n.mode != Npc::Mode::Leaving) {
-      n.mode = Npc::Mode::Going;
-      aim(n, milk);
+      choose_spot(n);
+      if (n.mode != Npc::Mode::Coming) aim(n, milk);
     }
 }
 
 void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
-  // The newest first, so the ones left out (past kMax) are the stalest.
   std::vector<TaskInfo> tasks = tasks_in;
   std::stable_sort(tasks.begin(), tasks.end(), [](const TaskInfo& a, const TaskInfo& b) { return a.seen_ms > b.seen_ms; });
-  if ((int)tasks.size() > kMax) tasks.resize(kMax);
 
   // Claude itself.
   if (with_claude && find("claude") < 0) {
@@ -110,17 +148,18 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
     c.task.name = "Claude";
     c.task.kind = "claude";
     c.task.source = "claude";
+    c.task.look = "claude";
     c.seed = next_seed_++ * 2654435761u;
-    c.feet = c.goal = milk + Vec3{1.4f, 0, -1.0f};
-    c.fade = first_ ? 1.0f : 0.0f;
+    c.feet = c.goal = on_floor(milk + Vec3{1.4f, 0, -1.0f}, 4.0f);
+    c.fade = 1;
     c.mode = Npc::Mode::Visiting;
     npcs.insert(npcs.begin(), c);
   }
   int working = 0, waiting = 0;
   for (auto& t : tasks) {
-    if (done_state(t.state)) continue;
+    if (done_state(t.state) || !t.background || t.owner == "tfc") continue;  // Claude's own: the bots under it
     if (waiting_state(t.state)) ++waiting;
-    else if (to_lower(t.state) != "idle") ++working;
+    else if (!is_idle(t)) ++working;
   }
   if (int ci = find("claude"); ci >= 0) {
     TaskInfo& ct = npcs[ci].task;
@@ -130,48 +169,58 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
     ct.says = ct.title;
   }
 
-  // Gone or done: off they go.
+  // Missing from the feed: noted (they go home after a while, in step). Done: home now.
   for (auto& n : npcs) {
     if (n.claude || n.mode == Npc::Mode::Leaving) continue;
     auto it = std::find_if(tasks.begin(), tasks.end(), [&](const TaskInfo& t) { return t.id == n.task.id; });
-    if (it == tasks.end() || done_state(it->state)) {
-      if (it != tasks.end()) n.task = *it;
+    if (it == tasks.end()) {
+      if (n.missing < 0) n.missing = 0;
+      continue;
+    }
+    n.missing = -1;
+    if (done_state(it->state)) {
+      n.task = *it;
       n.mode = Npc::Mode::Leaving;
-      n.timer = 4.0f;
-      float a = rand01(n.seed) * 2 * kPi;
-      n.goal = n.feet + Vec3{std::sin(a) * 8, 0, -std::cos(a) * 8};
+      n.goal = on_floor(entrance(milk), 4.0f);
+      n.reroute = true;
+      n.pace = 1.4f;
     }
   }
+  int shown = 0;  // background bots about
+  for (auto& n : npcs) shown += !n.claude && n.task.background && n.mode != Npc::Mode::Leaving;
   // New and changed.
   for (auto& t : tasks) {
     if (done_state(t.state)) continue;
     int i = find(t.id);
     if (i >= 0 && npcs[i].mode == Npc::Mode::Leaving) {  // back again before it got away
       npcs[i].mode = Npc::Mode::Going;
-      npcs[i].fade = std::max(npcs[i].fade, 0.2f);
+      npcs[i].missing = -1;
+      npcs[i].spot = -1;
+      aim(npcs[i], milk);
+      shown += t.background;
     }
     if (i < 0) {
+      if (t.background && shown >= kMax) continue;  // full: those already about stay (no swapping in and out)
       Npc n;
       n.task = t;
       if (n.task.kind.empty()) n.task.kind = kind_of(t.title + " " + t.name + " " + t.says);
       n.seed = next_seed_++ * 2654435761u;
-      // Its place round the spot: the lowest free one there.
-      std::vector<int> taken;
-      for (auto& o : npcs)
-        if (!o.claude && o.task.kind == n.task.kind) taken.push_back(o.slot);
-      while (std::find(taken.begin(), taken.end(), n.slot) != taken.end()) ++n.slot;
-      float a = rand01(n.seed) * 2 * kPi;
-      n.feet = milk + Vec3{std::sin(a) * 1.2f, 0, -std::cos(a) * 1.2f};
-      n.yaw = a + kPi;
+      n.feet = on_floor(entrance(milk), 4.0f);  // in by the entrance, fading in as it comes
+      n.fade = 0;
       npcs.push_back(n);
       i = int(npcs.size()) - 1;
+      choose_spot(npcs[i]);
       aim(npcs[i], milk);
+      npcs[i].yaw = yaw_to(npcs[i].feet, npcs[i].goal);
       if (first_) {  // already at work when the room opens
         npcs[i].feet = npcs[i].goal;
         npcs[i].yaw = npcs[i].face;
         npcs[i].fade = 1;
-        npcs[i].mode = Npc::Mode::Working;
+        npcs[i].mode = is_idle(t) ? Npc::Mode::Idle : Npc::Mode::Working;
+        npcs[i].reroute = false;
+        npcs[i].route.clear();
       }
+      shown += t.background;
       continue;
     }
     Npc& n = npcs[i];
@@ -182,22 +231,74 @@ void Crowd::sync(const std::vector<TaskInfo>& tasks_in, Vec3 milk) {
     bool moved = new_kind || waiting_state(t.state) != waiting_state(n.task.state);
     n.task = t;
     n.task.kind = kind;
-    if (new_kind) {  // a new place: the lowest free one round its new spot
-      std::vector<int> taken;
-      for (auto& o : npcs)
-        if (&o != &n && !o.claude && o.task.kind == kind) taken.push_back(o.slot);
-      n.slot = 0;
-      while (std::find(taken.begin(), taken.end(), n.slot) != taken.end()) ++n.slot;
-    }
+    if (new_kind) n.spot = -1;
     if (moved) aim(n, milk);
   }
   first_ = false;
 }
 
-void Crowd::step(float dt, Vec3 milk, const WalkFn& walk) {
+// Along its route to its goal; a new route when the goal moved (a few a frame at most).
+void Crowd::walk(Npc& n, float dt, int& routes_left) {
+  bool have_nav = nav_ && !nav_->empty();
+  if (flat(n.routed_to, n.goal) > 0.3f) n.reroute = true;
+  if (n.reroute && routes_left > 0) {
+    --routes_left;
+    n.reroute = false;
+    n.routed_to = n.goal;
+    n.leg = 0;
+    if (!have_nav) {
+      n.route = {n.goal};
+    } else {
+      n.route = nav_->path(n.feet, n.goal);
+      // Off the walkable floor (put somewhere odd): it steps back onto it first.
+      if (n.route.empty()) {
+        Vec3 back;
+        if (nav_->nearest(n.feet, back, 30.0f, false)) n.route = {back};
+      }
+    }
+  }
+  Vec3 before = n.feet;
+  float want = 0;
+  float budget = n.pace * dt;
+  while (budget > 1e-5f && n.leg < n.route.size()) {
+    Vec3 to = n.route[n.leg];
+    Vec3 d = to - n.feet;
+    d.y = 0;
+    float left = length(d);
+    if (left < 0.05f) {
+      ++n.leg;
+      continue;
+    }
+    float go = std::min(left, budget);
+    n.feet = n.feet + d * (go / left);
+    budget -= go;
+    want = n.pace;
+    float target = std::atan2(d.x, -d.z);
+    n.yaw = wrap(n.yaw + wrap(target - n.yaw) * std::min(1.0f, dt * 8));
+  }
+  // Up and down with the floor, eased (stairs aren't a jolt).
+  if (have_nav) {
+    float y = nav_->height(n.feet.x, n.feet.z, n.feet.y);
+    n.feet.y += (y - n.feet.y) * std::min(1.0f, dt * 10);
+  }
+  float actual = dt > 0 ? flat(n.feet, before) / dt : 0;
+  n.speed += (std::min(actual, want + 0.5f) - n.speed) * std::min(1.0f, dt * 8);
+}
+
+void Crowd::step(float dt, Vec3 milk) {
   dt = std::clamp(dt, 0.0f, 0.1f);
+  int routes_left = 3;
   for (int i = 0; i < (int)npcs.size(); ++i) {
     Npc& n = npcs[i];
+    // Gone from the feed a while: home it goes.
+    if (n.missing >= 0 && n.mode != Npc::Mode::Leaving) {
+      n.missing += dt;
+      if (n.missing > kMissingS) {
+        n.mode = Npc::Mode::Leaving;
+        n.goal = on_floor(entrance(milk), 4.0f);
+        n.pace = 1.4f;
+      }
+    }
     // Claude: from one at work to the next, a while with each; by Milk when nobody's working.
     if (n.claude) {
       n.timer -= dt;
@@ -211,85 +312,63 @@ void Crowd::step(float dt, Vec3 milk, const WalkFn& walk) {
           n.visiting = -1;
         } else {
           int pick = busy[size_t(rand01(n.seed) * float(busy.size())) % busy.size()];
-          if (pick == n.visiting && busy.size() > 1) pick = busy[(std::find(busy.begin(), busy.end(), pick) - busy.begin() + 1) % busy.size()];
+          if (pick == n.visiting && busy.size() > 1)
+            pick = busy[size_t(std::find(busy.begin(), busy.end(), pick) - busy.begin() + 1) % busy.size()];
           n.visiting = pick;
         }
         n.timer = 9 + rand01(n.seed) * 6;
       }
       if (n.visiting >= 0) {
         const Npc& o = npcs[n.visiting];
-        // Beside it, on the side it came from, a little off: looking at what it's doing.
-        float a = yaw_to(o.feet, n.feet);
-        Vec3 want = o.feet + Vec3{std::sin(a + 0.5f) * 1.0f, 0, -std::cos(a + 0.5f) * 1.0f};
-        if (flat(want, n.goal) > 0.6f) n.goal = want;
-        n.face = yaw_to(n.goal, o.feet);
-        n.pace = 1.5f;
+        if (o.mode == Npc::Mode::Working || o.mode == Npc::Mode::Idle || o.mode == Npc::Mode::Coming) {
+          // Beside it, on the side it came from: looking at what it's doing.
+          float a = yaw_to(o.feet, n.feet) + 0.5f;
+          Vec3 want = o.feet + Vec3{std::sin(a) * 1.0f, 0, -std::cos(a) * 1.0f};
+          if (flat(want, n.goal) > 0.8f) n.goal = on_floor(want, 2.0f);
+          n.face = yaw_to(n.goal, o.feet);
+        }
       } else {
         Vec3 want = milk + Vec3{1.3f, 0, -0.9f};
-        if (flat(n.goal, milk) > 2.5f || flat(n.goal, want) > 3.0f) n.goal = want;
+        if (flat(n.goal, milk) > 2.5f) n.goal = on_floor(want, 3.0f);
         n.face = yaw_to(n.goal, milk);
-        n.pace = 1.5f;
       }
-      // Far behind (Milk walked off, or across the city): hurry.
-      if (flat(n.feet, n.goal) > 20) n.pace = 3.5f;
+      n.pace = flat(n.feet, n.goal) > 20 ? 3.5f : 1.5f;  // far behind: it hurries
     }
 
-    // Leaving: walk off a little way, fading.
+    walk(n, dt, routes_left);
+    bool arrived = n.leg >= n.route.size() && !n.reroute;
+    float left = flat(n.feet, n.goal);
+    bool still = arrived || left < 0.1f;
+
+    // Fading: in as it comes in, out once it's through the entrance.
     if (n.mode == Npc::Mode::Leaving) {
-      n.timer -= dt;
-      if (n.timer < 1.0f) n.fade = std::max(0.0f, n.fade - dt);
-      if (n.timer <= 0) n.gone = true;
-    } else {
-      n.fade = std::min(1.0f, n.fade + dt * 1.5f);
-    }
-
-    // Walk to the goal.
-    Vec3 d = n.goal - n.feet;
-    d.y = 0;
-    float left = length(d);
-    Vec3 before = n.feet;
-    float want_speed = 0;
-    if (left > 0.15f) {
-      float go = std::min(left, n.pace * dt);
-      want_speed = n.pace;
-      Vec3 dir = d * (1.0f / left);
-      Vec3 to = walk ? walk(n.feet, dir.x * go, dir.z * go) : n.feet + dir * go;
-      n.feet = to;
-      float target = std::atan2(dir.x, -dir.z);
-      n.yaw = wrap(n.yaw + wrap(target - n.yaw) * std::min(1.0f, dt * 8));
-      float moved = flat(n.feet, before);
-      if (moved < go * 0.3f) n.stuck += dt;
-      else n.stuck = std::max(0.0f, n.stuck - dt);
-      if (n.stuck > 1.5f) {  // in a wall's way: it slips round out of sight and is there
-        n.feet = n.goal;
-        if (walk) n.feet = walk(n.goal, 0, 0);
-        n.fade = 0;
-        n.stuck = 0;
+      if (still) {
+        n.fade -= dt;
+        if (n.fade <= 0) n.gone = true;
       }
     } else {
-      n.stuck = 0;
+      n.fade = std::min(1.0f, n.fade + dt);
+    }
+
+    if (still) {
       n.yaw = wrap(n.yaw + wrap(n.face - n.yaw) * std::min(1.0f, dt * 4));
       if (n.mode == Npc::Mode::Going) {
-        n.mode = to_lower(n.task.state) == "idle" ? Npc::Mode::Idle : Npc::Mode::Working;
+        n.mode = is_idle(n.task) ? Npc::Mode::Idle : Npc::Mode::Working;
         n.timer = 5 + rand01(n.seed) * 10;
       }
     }
-    float actual = dt > 0 ? flat(n.feet, before) / dt : 0;
-    n.speed += (std::min(actual, want_speed + 0.5f) - n.speed) * std::min(1.0f, dt * 8);
 
-    // Where it stands: at work, hands busy, now and then a step to one side and back.
-    bool still = left <= 0.15f;
+    // At its workspot: hands busy, now and then a step about inside it and back.
     bool at_work = n.mode == Npc::Mode::Working || (n.claude && n.visiting >= 0);
     if (n.mode == Npc::Mode::Working || n.mode == Npc::Mode::Idle) {
-      bool idle = to_lower(n.task.state) == "idle";
+      bool idle = is_idle(n.task);
       if (idle != (n.mode == Npc::Mode::Idle)) n.mode = idle ? Npc::Mode::Idle : Npc::Mode::Working;
       n.timer -= dt;
       if (n.timer <= 0 && still) {
-        const Spot* s = spot_for(n.task.kind);
-        if (s) {
-          place_round(n, *s);
-          float a = rand01(n.seed) * 2 * kPi, r = 0.25f + rand01(n.seed) * 0.45f;
-          n.goal = n.goal + Vec3{std::sin(a) * r, 0, -std::cos(a) * r};
+        if (const Spot* s = spot_of(n)) {
+          place_in(n);
+          float a = rand01(n.seed) * 2 * kPi, r = 0.25f + rand01(n.seed) * 0.4f;
+          n.goal = on_floor(n.goal + Vec3{std::sin(a) * r, 0, -std::cos(a) * r}, s->radius + 1.0f);
           n.face = yaw_to(n.goal, s->at) + (rand01(n.seed) - 0.5f) * 0.8f;
           n.pace = 0.7f;
         }
@@ -299,9 +378,13 @@ void Crowd::step(float dt, Vec3 milk, const WalkFn& walk) {
     float busy_to = still && at_work ? (n.claude ? 0.35f : 1.0f) : 0.0f;
     n.busy += (busy_to - n.busy) * std::min(1.0f, dt * 3);
   }
+  // Drop those gone home, keeping Claude's eye on the one it was visiting.
+  std::string visiting;
+  for (auto& n : npcs)
+    if (n.claude && n.visiting >= 0 && n.visiting < (int)npcs.size()) visiting = npcs[n.visiting].task.id;
   npcs.erase(std::remove_if(npcs.begin(), npcs.end(), [](const Npc& n) { return n.gone; }), npcs.end());
-  for (auto& n : npcs)  // indices moved
-    if (n.claude && n.visiting >= (int)npcs.size()) n.visiting = -1;
+  for (auto& n : npcs)
+    if (n.claude) n.visiting = visiting.empty() ? -1 : find(visiting);
 }
 
 int Crowd::pick(const Ray& r, float& best_t) const {
@@ -316,7 +399,7 @@ int Crowd::pick(const Ray& r, float& best_t) const {
     float b = 2 * (ox * r.dir.x + oz * r.dir.z);
     float c = ox * ox + oz * oz - kRadius * kRadius;
     float t;
-    if (a < 1e-8f) {  // straight up or down
+    if (a < 1e-8f) {
       if (c > 0) continue;
       t = 0;
     } else {
