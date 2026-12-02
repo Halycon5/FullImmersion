@@ -193,7 +193,7 @@ struct App {
   std::wstring layout_path;
   std::string layout_written;   // layout.json as last read or written by us: a change to it is someone else's
   bool layout_waiting = false;  // changed while a screen was held
-  FileWatch files;              // the room's files, read again when they change (live editing)
+  FileWatch watched;            // the room's files, read again when they change (live editing)
   bool dirty = false;
   double dirty_at = 0, last_reattach = 0;
   bool visible = true, running = true;
@@ -1411,6 +1411,7 @@ struct App {
                       place_here(feet, room.camera.yaw, shops->map(), shops->spawn(), shops->spawn_yaw(), shops->floor_y()));
     } else if (cmd == kMenuShopEdit && shops) {
       edit_shops();
+    } else if (cmd == kMenuThingAdd && things) {
       pick_thing_file();
     } else if (cmd == kMenuThingEdit && things) {
       ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + things->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
@@ -1496,11 +1497,55 @@ struct App {
       else if (m.kind == Movable::Kind::Board) {
         t.label = m.id, t.detail = "a board", t.rgb = 0x5cffb0;
         if (!t.label.empty()) t.label[0] = char(std::toupper((unsigned char)t.label[0]));
+      } else if (m.kind == Movable::Kind::Thing) {
+        if (!things || m.index >= (int)things->things().size()) continue;
+        const Thing& th = things->things()[m.index];  // a program's case: its own category
+        t.category = "Programs", t.label = th.item.name, t.detail = th.item.note.empty() ? "bring it here" : th.item.note;
+        t.icon = th.item.run, t.rgb = th.colour ? th.colour : 0x8a6cff;
       } else if (shops && m.index < (int)shops->shops().size()) {
         const Shop& sh = shops->shops()[m.index];
         t.label = sh.name, t.detail = sh.sign.empty() ? "a shop" : sh.sign, t.rgb = sh.accent;
       }
       add(t, [this, k] { hold_movable(k); });
+    }
+    if (things) {
+      add(SpawnTile{"Programs", "Add a program...", "an exe, a script, a shortcut", "+", "", 0x8a6cff, false},
+          [this] { pick_thing_file(); });
+      add(SpawnTile{"Programs", "Edit the list", "things.json", "{}", "", 0x8a6cff, false}, [this] {
+        ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + things->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+      });
+    }
+    // Claude artifacts, as pages in the room.
+    add(SpawnTile{"Artifacts", "My artifacts", "the claude.ai gallery", "A", "", 0xd97757, false},
+        [this] { open_web(kArtifactGallery, "Claude artifacts"); });
+    if (std::string copied = link_in(clipboard_text()); !copied.empty())
+      add(SpawnTile{"Artifacts", "The link I copied", label_of({copied, ""}, 40), "@", "", 0xd97757, false},
+          [this, copied] { open_web(copied, ""); });
+    for (size_t k = 0; k < recent.items.size(); ++k) {
+      Link l = recent.items[k];
+      add(SpawnTile{"Artifacts", label_of(l, 50), "opened before", "A", "", 0xd97757, false}, [this, l] { open_web(l.url, l.title); });
+    }
+    // Workspots: where Claude's NPCs work, made where you stand.
+    if (npcs.shown()) {
+      auto spot = [&](std::string label, std::string kind) {
+        add(SpawnTile{"Workspots", label, npcs.ready() ? "where you stand" : "working out the floor...", "W", "", 0x5cffb0, false},
+            [this, kind] {
+              if (!npcs.ready()) return;
+              if (kind == "remove") {
+                if (!npcs.remove_workspot(milk_feet(), milk_feet()))
+                  MessageBoxW(hwnd, L"None of your workspots is near here.", L"FullImmersion", MB_ICONINFORMATION);
+              } else {
+                npcs.add_workspot(kind, milk_feet(), 1.5f, milk_feet());
+              }
+            });
+      };
+      spot("Workspot for everyone", "any");
+      for (auto& k : task_kinds())
+        if (k != "claude") spot("Workspot for " + k + " tasks", k);
+      spot("The entrance", "entrance");
+      spot("Remove my workspot here", "remove");
+      add(SpawnTile{"Workspots", "Show workspots", "", "W", "", 0x5cffb0, npcs.showing_spots()},
+          [this] { npcs.show_spots(!npcs.showing_spots()); });
     }
     // Every shop's programs, scripts and links, each shop its own category.
     if (shops)
@@ -1518,6 +1563,8 @@ struct App {
     };
     room_tile("Back to my desk", "where your screens are", "D", false, [this] { back_to_desk(); });
     if (!room.panels.empty()) room_tile("Tidy my screens", "in rows round you", "T", false, [this] { tidy_round_me(); });
+    room_tile("Customise my look", "colours, hair, clothes", "C", false, [this] { open_customise(); });
+    room_tile("Mind space", "Home", "M", mind.on(), [this] { toggle_mind(); });
     room_tile("City 8", "RP_City8", "C8", room.scene == "city8", [this] { go_to_scene("city8"); });
     room_tile("A small flat", "City 8's apartment", "F", room.scene == "apartment", [this] { go_to_scene("apartment"); });
     room_tile("Nothing", "the grid", "#", room.scene == "none", [this] { go_to_scene("none"); });
@@ -2534,7 +2581,7 @@ struct App {
     last_frame_ms = t_now;
     move_body(milk_feet(), room.camera.yaw, dt, !third_person, room.camera.pos);
     watch_look();
-    files.poll(now_ms());
+    watched.poll(now_ms());
     if (layout_waiting) layout_changed();
     if (walk_to && !mover_on()) {  // gliding to a spot on the floor
       Vec3 d = *walk_to - room.camera.pos;
@@ -2819,7 +2866,7 @@ struct App {
   // Live editing: the files the room is made from, read again when they change (shops, boards and your look
   // watch their own). The map and its textures: the scene built again; the steps; the NPCs' body; layout.json.
   void watch_files() {
-    files.add(layout_path, [this] { layout_changed(); });
+    watched.add(layout_path, [this] { layout_changed(); });
     if (asset_dir.empty()) return;
     std::wstring root = asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));
     auto rebuild = [this] {
@@ -2827,13 +2874,13 @@ struct App {
       scene_floor = 1e9f;
       apply_scene(floor_here());
     };
-    files.add(asset_dir + L"\\map\\*", rebuild);
-    files.add(asset_dir + L"\\*.png", rebuild);
-    files.add(root + L"\\sounds\\steps\\*.wav", [this] {
+    watched.add(asset_dir + L"\\map\\*", rebuild);
+    watched.add(asset_dir + L"\\*.png", rebuild);
+    watched.add(root + L"\\sounds\\steps\\*.wav", [this] {
       for (auto& k : steps_of) k.clear();
       load_steps();
     });
-    files.add(root + L"\\body\\body.fibody", [this] { load_crowd(); });
+    watched.add(root + L"\\body\\body.fibody", [this] { load_crowd(); });
   }
   void load_steps() {
     std::wstring root = asset_dir.empty() ? L"" : asset_dir.substr(0, asset_dir.find_last_of(L"\\/"));

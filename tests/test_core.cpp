@@ -1143,6 +1143,13 @@ static void test_spawn_menu() {
   tiles.insert(tiles.begin(), SpawnTile{"Programs", "RZ Engine", "", "RZ", "", 0, false});
   m.set(tiles);
   CHECK(m.categories[m.category] == "Room");
+  // Many categories: all of them down the side, above the hint, none overlapping.
+  for (int i = 0; i < 16; ++i) tiles.push_back(SpawnTile{"Shop " + std::to_string(i), "x", "", "", "", 0, false});
+  m.set(tiles);
+  CHECK(m.categories.size() == 20);
+  auto last = m.category_rect(19);
+  CHECK(last.y + last.h <= SpawnMenu::kH - SpawnMenu::kHint && last.h >= 20);
+  CHECK(m.category_rect(1).y >= m.category_rect(0).y + m.category_rect(0).h);
 
   // Hung in front of you, square to your eyes, its middle where you look, wherever that is.
   for (float pitch : {0.0f, 0.6f, -0.9f}) {
