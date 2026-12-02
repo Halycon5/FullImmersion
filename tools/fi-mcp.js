@@ -103,13 +103,14 @@ const TOOLS = [
       'places each kind of work goes.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'mind_map', route: ['GET', '/mind'], reads: true,
-    description: "Milk's mind space (Home in FullImmersion): her projects, subtasks, goals and ideas as stars on a " +
-      'board, with how they link. Each star has an id, title, kind, status, x/z (metres on the board), note and ' +
-      'what it opens. The same as %APPDATA%\\FullImmersion\\mind.json.',
+    description: "Milk's mind space (Home in FullImmersion), her second mind: her projects, subtasks, goals and ideas " +
+      'as stars on a globe round an empty centre (bases innermost, each layer deeper further out), with how they ' +
+      'link. Each star has an id, title, kind, status, note, what it opens, and lon/lat if pinned a particular way. ' +
+      'The same as %APPDATA%\\FullImmersion\\mind.json.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'mind_star', route: ['POST', '/mind/star'],
     description: "Add a star to Milk's mind space, or change one (give its id; only what you give changes). " +
-      'part_of links it under another star (a subtask of a project) and places it beside that one.',
+      'part_of links it under another star (a subtask of a project): it goes one layer further out, beside it.',
     inputSchema: { type: 'object', properties: {
       as: AS,
       id: { type: 'string', description: 'An existing star to change; leave out to add one (made from the title).' },
@@ -119,7 +120,8 @@ const TOOLS = [
       note: { type: 'string', description: 'A line under the title.' },
       open: { type: 'string', description: 'A link, file or folder a double-click on the star opens.' },
       part_of: { type: 'string', description: 'The id of the star this is part of.' },
-      x: { type: 'number' }, z: { type: 'number' } } } },
+      lon: { type: 'number', description: 'Degrees round the centre (0 ahead, 90 right); with lat, pins its way.' },
+      lat: { type: 'number', description: 'Degrees up (-90 to 90).' } } } },
   { name: 'mind_link', route: ['POST', '/mind/link'],
     description: 'Link two stars in the mind space (or change how, or take the link away with remove).',
     inputSchema: { type: 'object', required: ['from', 'to'], properties: {

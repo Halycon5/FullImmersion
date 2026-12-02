@@ -110,6 +110,30 @@ float star_radius(StarKind k) {
   }
 }
 
+// --- directions ---
+
+Vec3 dir_of(float lon_deg, float lat_deg) {
+  float lo = lon_deg * kPi / 180, la = lat_deg * kPi / 180;
+  return {std::cos(la) * std::sin(lo), std::sin(la), -std::cos(la) * std::cos(lo)};
+}
+void lon_lat_of(Vec3 d, float& lon_deg, float& lat_deg) {
+  d = normalize(d);
+  lat_deg = std::asin(std::clamp(d.y, -1.0f, 1.0f)) * 180 / kPi;
+  lon_deg = std::atan2(d.x, -d.z) * 180 / kPi;
+}
+
+namespace {
+
+// 0..1, the same every time for the same id (and salt): the "semi-random" in each star's place.
+float hash01(const std::string& s, uint32_t salt) {
+  uint32_t h = 2166136261u ^ salt * 16777619u;
+  for (unsigned char c : s) h = (h ^ c) * 16777619u;
+  h ^= h >> 15, h *= 0x2c1b3c6du, h ^= h >> 12;
+  return float(h & 0xFFFFFF) / float(0x1000000);
+}
+
+}  // namespace
+
 // --- the map ---
 
 int MindMap::find(const std::string& id) const {
@@ -127,7 +151,8 @@ std::string MindMap::to_json() const {
     o += i ? ",\n    {" : "\n    {";
     o += "\"id\": " + quote(s.id) + ", \"title\": " + quote(s.title) + ", \"kind\": " + quote(name_of(s.kind)) +
          ", \"status\": " + quote(name_of(s.status));
-    if (s.placed) o += ", \"x\": " + number(std::round(s.x * 100) / 100 + 0.0) + ", \"z\": " + number(std::round(s.z * 100) / 100 + 0.0);
+    if (s.pinned)
+      o += ", \"lon\": " + number(std::round(s.lon * 10) / 10 + 0.0) + ", \"lat\": " + number(std::round(s.lat * 10) / 10 + 0.0);
     if (!s.note.empty()) o += ", \"note\": " + quote(s.note);
     if (!s.open.empty()) o += ", \"open\": " + quote(s.open);
     o += "}";
@@ -167,12 +192,12 @@ bool MindMap::from_json(const std::string& text, std::string* err) {
     s.status = status_of(e.str("status"), StarStatus::Planned);
     s.note = e.str("note");
     s.open = e.str("open");
-    const json::Value *x = e.get("x"), *z = e.get("z");
-    if (x && z && x->kind == json::Value::Kind::Number && z->kind == json::Value::Kind::Number) {
-      s.x = float(x->n), s.z = float(z->n);
-      s.placed = std::isfinite(s.x) && std::isfinite(s.z);
-      if (!s.placed) s.x = s.z = 0;
+    const json::Value *lo = e.get("lon"), *la = e.get("lat");
+    if (lo && la && lo->kind == json::Value::Kind::Number && la->kind == json::Value::Kind::Number &&
+        std::isfinite(lo->n) && std::isfinite(la->n)) {
+      s.lon = float(lo->n), s.lat = std::clamp(float(la->n), -90.0f, 90.0f), s.pinned = true;
     }
+    // (an older map's "x" and "z", a flat board's, are let go: the globe places everything)
     m.stars.push_back(std::move(s));
   }
   if (const json::Value* lv = v.get("links"); lv && lv->kind == json::Value::Kind::Array) {
@@ -186,6 +211,7 @@ bool MindMap::from_json(const std::string& text, std::string* err) {
       m.links.push_back(std::move(l));
     }
   }
+  m.layout();
   *this = std::move(m);
   return true;
 }
@@ -212,10 +238,12 @@ bool MindMap::toggle_link(const std::string& from, const std::string& to, LinkKi
     const StarLink& l = links[i];
     if ((l.from == from && l.to == to) || (l.from == to && l.to == from)) {
       links.erase(links.begin() + long(i));
+      layout();
       return false;
     }
   }
   links.push_back({from, to, kind});
+  layout();
   return true;
 }
 
@@ -225,14 +253,93 @@ void MindMap::remove_star(const std::string& id) {
   stars.erase(stars.begin() + i);
   links.erase(std::remove_if(links.begin(), links.end(), [&](const StarLink& l) { return l.from == id || l.to == id; }),
               links.end());
+  layout();
 }
 
-int MindMap::pick(const Ray& ray, float* t_out) const {
+void MindMap::layout() {
+  const size_t n = stars.size();
+  std::map<std::string, int> index;
+  for (size_t i = 0; i < n; ++i) index[stars[i].id] = int(i);
+  // What each is part of: its first "part" link out. A loop (a part of its own part) is cut where it closes.
+  for (auto& s : stars) s.parent = -1, s.depth = 0;
+  for (auto& l : links) {
+    if (l.kind != LinkKind::Part) continue;
+    auto a = index.find(l.from), b = index.find(l.to);
+    if (a == index.end() || b == index.end() || a->second == b->second) continue;
+    Star& child = stars[size_t(a->second)];
+    if (child.parent >= 0) continue;
+    bool loop = false;
+    for (int up = b->second, guard = 0; up >= 0 && guard <= int(n); up = stars[size_t(up)].parent, ++guard)
+      if (up == a->second) loop = true;
+    if (!loop) child.parent = b->second;
+  }
+  std::vector<std::vector<int>> kids(n);
+  std::vector<int> roots;
+  for (size_t i = 0; i < n; ++i) {
+    if (stars[i].parent >= 0) kids[size_t(stars[i].parent)].push_back(int(i));
+    else roots.push_back(int(i));
+  }
+  // The bases: spread evenly over the innermost shell (a golden spiral), a little in and out of it.
+  std::vector<int> order;
+  for (size_t k = 0; k < roots.size(); ++k) {
+    Star& s = stars[size_t(roots[k])];
+    Vec3 d;
+    if (s.pinned) {
+      d = dir_of(s.lon, s.lat);
+    } else {
+      float count = float(roots.size());
+      float y = 1 - 2 * (float(k) + 0.5f) / count;
+      y *= 0.8f;  // keep off the poles: looking down on a star straight overhead is awkward
+      float r = std::sqrt(std::max(0.0f, 1 - y * y));
+      float a = float(k) * 2.39996f + 0.35f;
+      d = {r * std::sin(a), y, -r * std::cos(a)};
+    }
+    s.pos = normalize(d) * (kMindCore + 5 * hash01(s.id, 1));
+    s.depth = 0;
+    order.push_back(roots[k]);
+  }
+  // Each layer out: its parts round it in a cone (two rings of them when there are many), each a semi-random step
+  // further out than it.
+  for (size_t q = 0; q < order.size(); ++q) {
+    const Star& p = stars[size_t(order[q])];
+    const std::vector<int>& ks = kids[size_t(order[q])];
+    if (ks.empty()) continue;
+    Vec3 dp = normalize(p.pos);
+    float rp = length(p.pos);
+    Vec3 helper = std::fabs(dp.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
+    Vec3 u = normalize(cross(dp, helper)), v = cross(dp, u);
+    size_t count = ks.size();
+    bool two = count > 7;
+    float az0 = hash01(p.id, 7) * 2 * kPi;
+    for (size_t k = 0; k < count; ++k) {
+      Star& c = stars[size_t(ks[k])];
+      c.depth = p.depth + 1;
+      float rc = rp + 11 + 9 * hash01(c.id, 2);
+      if (two && k % 2) rc += 7;  // the outer ring a layer's half further, for depth
+      Vec3 d;
+      if (c.pinned) {
+        d = dir_of(c.lon, c.lat);
+      } else {
+        size_t in_ring = two ? (count + 1) / 2 : count;
+        // Wide enough that neighbours round the ring stand about 15 m apart at their shell (room for their names).
+        float spread = std::asin(std::min(0.9f, float(in_ring) * 15.0f / (2 * kPi * rc)));
+        spread = std::clamp(spread, 0.2f, 1.0f) * (two && k % 2 ? 1.45f : 1.0f);
+        spread *= 0.88f + 0.24f * hash01(c.id, 3);
+        float az = az0 + 2 * kPi * float(k) / float(count) + 0.35f * (hash01(c.id, 4) - 0.5f);
+        d = dp * std::cos(spread) + (u * std::cos(az) + v * std::sin(az)) * std::sin(spread);
+      }
+      c.pos = normalize(d) * rc;
+      order.push_back(ks[k]);
+    }
+  }
+}
+
+int MindMap::pick(const Ray& ray, Quat spin, float* t_out) const {
   int best = -1;
   float best_t = 1e30f;
   for (size_t i = 0; i < stars.size(); ++i) {
     float r = star_radius(stars[i].kind) * 1.3f;
-    Vec3 oc = ray.origin - stars[i].core();
+    Vec3 oc = ray.origin - rotate(spin, stars[i].pos);
     float b = dot(oc, ray.dir), c = dot(oc, oc) - r * r;
     float disc = b * b - c;
     if (disc < 0) continue;
@@ -245,84 +352,10 @@ int MindMap::pick(const Ray& ray, float* t_out) const {
   return best;
 }
 
-void MindMap::bounds(float& cx, float& cz, float& half) const {
-  if (stars.empty()) {
-    cx = cz = 0, half = 10;
-    return;
-  }
-  float lx = 1e30f, hx = -1e30f, lz = 1e30f, hz = -1e30f;
-  for (auto& s : stars) lx = std::min(lx, s.x), hx = std::max(hx, s.x), lz = std::min(lz, s.z), hz = std::max(hz, s.z);
-  cx = (lx + hx) / 2, cz = (lz + hz) / 2;
-  half = std::max(12.0f, std::max(hx - lx, hz - lz) / 2 + 8);
-}
-
-int MindMap::place_unplaced() {
-  auto clear_at = [&](float x, float z, float r, size_t self) {
-    for (size_t j = 0; j < stars.size(); ++j) {
-      if (j == self || !stars[j].placed) continue;
-      float need = r + star_radius(stars[j].kind) + 6.5f;  // room for both labels
-      float dx = stars[j].x - x, dz = stars[j].z - z;
-      if (dx * dx + dz * dz < need * need) return false;
-    }
-    return true;
-  };
-  int placed = 0;
-  // Parts round what they're part of, while that's placed (a part of a part waits for its parent's spot).
-  for (bool more = true; more;) {
-    more = false;
-    for (size_t i = 0; i < stars.size(); ++i) {
-      Star& s = stars[i];
-      if (s.placed) continue;
-      int parent = -1;
-      for (auto& l : links)
-        if (l.kind == LinkKind::Part && l.from == s.id) {
-          int p = find(l.to);
-          if (p >= 0 && stars[size_t(p)].placed) {
-            parent = p;
-            break;
-          }
-        }
-      if (parent < 0) continue;
-      const Star& p = stars[size_t(parent)];
-      // Facing away from the middle of the board first, so families spread outwards.
-      float away = std::atan2(p.x, -p.z);
-      if (std::fabs(p.x) + std::fabs(p.z) < 0.01f) away = 0;
-      float r = star_radius(s.kind), d0 = star_radius(p.kind) + r + 8.0f;
-      bool done = false;
-      for (int ring = 0; ring < 8 && !done; ++ring) {
-        float d = d0 + float(ring) * 8.5f;
-        int slots = std::max(8, int(2 * kPi * d / 7.0f));
-        for (int k = 0; k < slots && !done; ++k) {
-          // 0, +1, -1, +2, -2 ... slots round from straight away
-          int step = (k + 1) / 2 * (k % 2 ? 1 : -1);
-          float a = away + float(step) * 2 * kPi / float(slots);
-          float x = p.x + std::sin(a) * d, z = p.z - std::cos(a) * d;
-          if (clear_at(x, z, r, i)) {
-            s.x = x, s.z = z, s.placed = true, done = true;
-          }
-        }
-      }
-      if (done) ++placed, more = true;
-    }
-  }
-  // The rest on a widening spiral round the middle.
-  for (size_t i = 0; i < stars.size(); ++i) {
-    Star& s = stars[i];
-    if (s.placed) continue;
-    float r = star_radius(s.kind);
-    for (int k = 0; k < 4000; ++k) {
-      float a = float(k) * 2.39996f;  // the golden angle
-      float d = 12.0f + 13.0f * std::sqrt(float(k));
-      float x = std::sin(a) * d, z = -std::cos(a) * d;
-      if (clear_at(x, z, r, i)) {
-        s.x = x, s.z = z, s.placed = true;
-        break;
-      }
-    }
-    if (!s.placed) s.placed = true;  // nowhere clear (thousands of stars): where it is
-    ++placed;
-  }
-  return placed;
+float MindMap::outer() const {
+  float r = kMindCore;
+  for (auto& s : stars) r = std::max(r, length(s.pos));
+  return r;
 }
 
 // --- what's drawn ---
@@ -352,25 +385,28 @@ struct Builder {
     sc.vertices.push_back({p.x, p.y, p.z, n.x, n.y, n.z, u, v});
     return uint32_t(sc.vertices.size() - 1);
   }
-  // A flat square on the board, `half` each way from (x, y, z), its texture right way round from above.
-  void flat(Group& g, float x, float y, float z, float half) {
-    Vec3 up{0, 1, 0};
-    uint32_t a = vert({x - half, y, z - half}, up, 0, 0), b = vert({x + half, y, z - half}, up, 1, 0),
-             c = vert({x + half, y, z + half}, up, 1, 1), d = vert({x - half, y, z + half}, up, 0, 1);
-    for (uint32_t i : {a, b, c, a, c, d}) g.idx.push_back(i);
+  // A square facing you, `half` each way from `c`.
+  void facing(Group& g, Vec3 c, Vec3 right, Vec3 up, float half) {
+    Vec3 n = cross(right, up);
+    Vec3 r = right * half, u = up * half;
+    uint32_t a = vert(c - r + u, n, 0, 0), b = vert(c + r + u, n, 1, 0), d = vert(c + r - u, n, 1, 1),
+             e = vert(c - r - u, n, 0, 1);
+    for (uint32_t i : {a, b, d, a, d, e}) g.idx.push_back(i);
   }
-  // A star: `points` points round, `inner` of the way in between them, `h` thick each way; a point north.
-  void star(Group& g, Vec3 c, float r, int points, float inner, float h) {
+  // A star facing you: `points` points round, `inner` of the way in between them, `h` thick each way (towards you
+  // and away), a point up.
+  void star(Group& g, Vec3 c, Vec3 right, Vec3 up, float r, int points, float inner, float h) {
+    Vec3 toward = cross(right, up);  // (towards the camera)
     std::vector<Vec3> ring;
     for (int k = 0; k < points * 2; ++k) {
       float a = float(k) * kPi / float(points);
       float rr = k % 2 ? r * inner : r;
-      ring.push_back({c.x + std::sin(a) * rr, c.y, c.z - std::cos(a) * rr});
+      ring.push_back(c + right * (std::sin(a) * rr) + up * (std::cos(a) * rr));
     }
-    Vec3 top = c + Vec3{0, h, 0}, bottom = c - Vec3{0, h, 0};
+    Vec3 front = c + toward * h, back = c - toward * h;
     for (size_t k = 0; k < ring.size(); ++k) {
       Vec3 a = ring[k], b = ring[(k + 1) % ring.size()];
-      for (Vec3 apex : {top, bottom}) {
+      for (Vec3 apex : {front, back}) {
         Vec3 n = normalize(cross(a - apex, b - apex));
         if (dot(n, apex - c) < 0) n = n * -1.0f;  // outwards
         uint32_t i0 = vert(apex, n, 0.5f, 0.5f), i1 = vert(a, n, 0.5f, 0.5f), i2 = vert(b, n, 0.5f, 0.5f);
@@ -379,7 +415,6 @@ struct Builder {
     }
   }
   Scene finish() {
-    // Lit first, then glows, then what adds: the renderer sorts by shade too, but keep each kind together.
     for (Shade pass : {Shade::Lit, Shade::Glow, Shade::Add})
       for (auto& g : groups) {
         if (g.shade != pass || g.idx.empty()) continue;
@@ -399,69 +434,115 @@ struct Builder {
 
 }  // namespace
 
-Scene mind_scene(const MindMap& m, int hovered, int chosen) {
+Scene mind_scene(const MindMap& m, int hovered, int chosen, Quat spin, Vec3 right, Vec3 up) {
   Builder bd;
+  right = normalize(right), up = normalize(up);
   for (size_t i = 0; i < m.stars.size(); ++i) {
     const Star& s = m.stars[i];
     float rgb[3];
     status_rgb(s.status, rgb);
     bool hot = int(i) == hovered, picked = int(i) == chosen;
     float r = star_radius(s.kind);
-    // The star itself, lit so its facets show; brighter under the pointer.
+    Vec3 c = rotate(spin, s.pos);
     float lift = hot || picked ? 1.35f : s.status == StarStatus::Done ? 0.8f : s.status == StarStatus::Dropped ? 0.6f : 1.0f;
     float body[3] = {std::min(1.0f, rgb[0] * lift), std::min(1.0f, rgb[1] * lift), std::min(1.0f, rgb[2] * lift)};
     auto& g = bd.group("white", Shade::Lit, body, 1);
     switch (s.kind) {
-      case StarKind::Project: bd.star(g, s.core(), r, 5, 0.45f, r * 0.35f); break;
-      case StarKind::Goal: bd.star(g, s.core(), r, 4, 0.28f, r * 0.3f); break;
-      case StarKind::Idea: bd.star(g, s.core(), r, 8, 0.85f, r * 0.45f); break;
-      default: bd.star(g, s.core(), r, 5, 0.5f, r * 0.35f); break;
+      case StarKind::Project: bd.star(g, c, right, up, r, 5, 0.45f, r * 0.35f); break;
+      case StarKind::Goal: bd.star(g, c, right, up, r, 4, 0.28f, r * 0.3f); break;
+      case StarKind::Idea: bd.star(g, c, right, up, r, 8, 0.85f, r * 0.45f); break;
+      default: bd.star(g, c, right, up, r, 5, 0.5f, r * 0.35f); break;
     }
-    // Its glow on the board.
+    // Its glow round it, just behind it.
     float glow = s.status == StarStatus::Done ? 0.45f : s.status == StarStatus::Dropped ? 0.2f : 0.95f;
     if (s.status == StarStatus::Active || s.status == StarStatus::Blocked) glow = 1.25f;
     if (hot) glow *= 1.5f;
-    bd.flat(bd.group("glow", Shade::Add, rgb, glow), s.x, 0.02f, s.z, r * 3.4f);
-    // A ring round the one chosen (and fainter, the one under the pointer).
+    Vec3 behind = cross(up, right) * (r * 0.5f);  // away from the camera
+    bd.facing(bd.group("glow", Shade::Add, rgb, glow), c + behind, right, up, r * 3.4f);
     if (picked || hot) {
       const float white[3] = {1, 1, 1};
-      bd.flat(bd.group("ring", Shade::Add, picked ? white : rgb, picked ? 1.1f : 0.6f), s.x, 0.03f, s.z, r * 2.2f);
+      bd.facing(bd.group("ring", Shade::Add, picked ? white : rgb, picked ? 1.1f : 0.6f), c, right, up, r * 2.2f);
     }
   }
   Scene sc = bd.finish();
-  sc.ambient[0] = 1.25f, sc.ambient[1] = 1.25f, sc.ambient[2] = 1.3f;  // from above: the stars' tops near their colour
+  sc.ambient[0] = 1.25f, sc.ambient[1] = 1.25f, sc.ambient[2] = 1.3f;
   sc.ground[0] = 0.25f, sc.ground[1] = 0.22f, sc.ground[2] = 0.35f;
-  sc.sun_dir = normalize(Vec3{-0.5f, 0.8f, -0.35f});
+  sc.sun_dir = normalize(Vec3{-0.5f, 0.8f, 0.35f});
   sc.sun[0] = sc.sun[1] = sc.sun[2] = 0.45f;
   sc.fog_density = 0;
   sc.sky = false;
-  sc.floor_y = 0;
   return sc;
 }
 
-std::vector<MindLine> mind_lines(const MindMap& m, int hovered) {
+std::vector<MindLine> mind_lines(const MindMap& m, int hovered, Quat spin) {
   std::vector<MindLine> out;
   std::string hot = hovered >= 0 && hovered < (int)m.stars.size() ? m.stars[size_t(hovered)].id : "";
   for (auto& l : m.links) {
     int a = m.find(l.from), b = m.find(l.to);
     if (a < 0 || b < 0) continue;
     const Star &sa = m.stars[size_t(a)], &sb = m.stars[size_t(b)];
-    Vec3 d = sb.core() - sa.core();
-    float len = length(d);
-    float ra = star_radius(sa.kind) * 1.1f, rb = star_radius(sb.kind) * 1.1f;
-    if (len <= ra + rb + 0.05f) continue;
-    d = d * (1.0f / len);
-    MindLine ml;
-    ml.from = sa.core() + d * ra;
-    ml.to = sb.core() - d * rb;
     float rgb[3];
     link_rgb(l.kind, rgb);
-    ml.rgba[0] = rgb[0], ml.rgba[1] = rgb[1], ml.rgba[2] = rgb[2];
-    ml.rgba[3] = l.kind == LinkKind::Relates ? 0.55f : 0.85f;
-    ml.width = l.kind == LinkKind::Part ? 0.3f : l.kind == LinkKind::Relates ? 0.18f : 0.25f;
-    if (!hot.empty() && (l.from == hot || l.to == hot)) ml.rgba[3] = 1, ml.width *= 1.6f;
-    out.push_back(ml);
+    float alpha = l.kind == LinkKind::Relates ? 0.55f : 0.85f;
+    float width = l.kind == LinkKind::Part ? 0.3f : l.kind == LinkKind::Relates ? 0.18f : 0.25f;
+    if (!hot.empty() && (l.from == hot || l.to == hot)) alpha = 1, width *= 1.6f;
+    // An arc round the centre: the way slides from one star's to the other's, the distance with it, bowed outward
+    // the further round it goes (a link never cuts through the empty middle).
+    Vec3 pa = sa.pos, pb = sb.pos;
+    float ra = length(pa), rb = length(pb);
+    Vec3 da = normalize(pa), db = normalize(pb);
+    float angle = std::acos(std::clamp(dot(da, db), -1.0f, 1.0f));
+    int segs = std::clamp(int(angle / 0.08f), 1, 24);
+    std::vector<Vec3> pts;
+    for (int k = 0; k <= segs; ++k) {
+      float t = float(k) / float(segs);
+      Vec3 d;
+      if (angle < 1e-3f) {
+        d = da;
+      } else if (angle > kPi - 1e-3f) {  // opposite sides: round by way of "up"
+        Vec3 side = normalize(cross(da, std::fabs(da.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
+        float th = t * kPi;
+        d = da * std::cos(th) + side * std::sin(th);
+      } else {
+        float s0 = std::sin((1 - t) * angle) / std::sin(angle), s1 = std::sin(t * angle) / std::sin(angle);
+        d = da * s0 + db * s1;
+      }
+      float r = ra + (rb - ra) * t + std::sin(t * kPi) * angle * 0.12f * (ra + rb) / 2;
+      pts.push_back(rotate(spin, normalize(d) * r));
+    }
+    // Stop at the stars' edges.
+    float ea = star_radius(sa.kind) * 1.1f, eb = star_radius(sb.kind) * 1.1f;
+    if (pts.size() >= 2) {
+      Vec3 s0 = pts[1] - pts[0];
+      if (length(s0) > ea) pts[0] = pts[0] + normalize(s0) * ea;
+      Vec3 s1 = pts[pts.size() - 2] - pts.back();
+      if (length(s1) > eb) pts.back() = pts.back() + normalize(s1) * eb;
+    }
+    for (size_t k = 0; k + 1 < pts.size(); ++k) {
+      MindLine ml;
+      ml.from = pts[k], ml.to = pts[k + 1];
+      ml.width = width;
+      ml.rgba[0] = rgb[0], ml.rgba[1] = rgb[1], ml.rgba[2] = rgb[2], ml.rgba[3] = alpha;
+      out.push_back(ml);
+    }
   }
+  // The innermost shell, faintly: its equator and two meridians, turning with the globe.
+  const int ring_segs = 72;
+  for (int ring = 0; ring < 3; ++ring)
+    for (int k = 0; k < ring_segs; ++k) {
+      auto at = [&](int j) {
+        float a = 2 * kPi * float(j) / float(ring_segs);
+        Vec3 p = ring == 0   ? Vec3{std::sin(a), 0, -std::cos(a)}
+                 : ring == 1 ? Vec3{std::sin(a), std::cos(a), 0}
+                             : Vec3{0, std::cos(a), -std::sin(a)};
+        return rotate(spin, p * kMindCore);
+      };
+      MindLine ml;
+      ml.from = at(k), ml.to = at(k + 1);
+      ml.width = 0.12f;
+      ml.rgba[0] = 0.55f, ml.rgba[1] = 0.45f, ml.rgba[2] = 0.95f, ml.rgba[3] = 0.16f;
+      out.push_back(ml);
+    }
   return out;
 }
 
@@ -499,16 +580,16 @@ std::optional<AgentReply> mind_handle(MindMap& m, const AgentRequest& req, bool&
     if (v.get("status")) s.status = status_of(v.str("status"), s.status);
     if (v.get("note")) s.note = v.str("note");
     if (v.get("open")) s.open = v.str("open");
-    const json::Value *x = v.get("x"), *z = v.get("z");
-    if (x && z && x->kind == json::Value::Kind::Number && z->kind == json::Value::Kind::Number)
-      s.x = float(x->n), s.z = float(z->n), s.placed = true;
-    std::string sid = s.id;  // (s may move as stars are placed)
+    const json::Value *lo = v.get("lon"), *la = v.get("lat");
+    if (lo && la && lo->kind == json::Value::Kind::Number && la->kind == json::Value::Kind::Number)
+      s.lon = float(lo->n), s.lat = std::clamp(float(la->n), -90.0f, 90.0f), s.pinned = true;
+    std::string sid = s.id;
     if (!parent.empty() && parent != sid) {
       bool there = false;
       for (auto& l : m.links) there |= l.kind == LinkKind::Part && l.from == sid && l.to == parent;
       if (!there) m.links.push_back({sid, parent, LinkKind::Part});
     }
-    m.place_unplaced();
+    m.layout();
     changed = true;
     return AgentReply{200, "application/json", "{\"ok\": true, \"id\": " + json::quote(sid) + "}"};
   }
@@ -531,6 +612,7 @@ std::optional<AgentReply> mind_handle(MindMap& m, const AgentRequest& req, bool&
       m.links.push_back({from, to, kind});
       changed = true;
     }
+    m.layout();
     return AgentReply{200, "application/json", "{\"ok\": true}"};
   }
   if (req.path == "/mind/remove") {
@@ -552,43 +634,40 @@ MindMap starter_mind() {
     Star st;
     st.id = id, st.title = title, st.kind = k, st.status = s, st.note = note, st.open = open;
     m.stars.push_back(st);
-    return &m.stars.back();
   };
-  auto at = [](Star* s, float x, float z) { s->x = x, s->z = z, s->placed = true; };
   using K = StarKind;
   using S = StarStatus;
-  at(add("second-brain", "My second brain", K::Goal, S::Active,
-         "Everything on my PC, live and around me"), 0, -70);
-  at(add("fullimmersion", "FullImmersion", K::Project, S::Active, "The city that mirrors my PC",
-         "https://github.com/halycon5/fullimmersion"), 0, 0);
-  at(add("rz-engine", "RZ Engine", K::Project, S::Active, "My engine: sophonts, OpenXR, Jolt"), -84, -10);
-  at(add("switchboard", "Switchboard", K::Project, S::Active, "Where my agents meet"), 84, -10);
-  at(add("central-hub", "Central Hub", K::Project, S::Active, "Urgencies, dailies and finances"), 0, 74);
-  struct Part { const char* id; const char* title; S s; const char* note; };
+  add("fullimmersion", "FullImmersion", K::Project, S::Active, "The city that mirrors my PC",
+      "https://github.com/halycon5/fullimmersion");
+  add("second-brain", "My second brain", K::Goal, S::Active, "Everything on my PC, live and around me");
+  add("rz-engine", "RZ Engine", K::Project, S::Active, "My engine: sophonts, OpenXR, Jolt");
+  add("switchboard", "Switchboard", K::Project, S::Active, "Where my agents meet");
+  add("central-hub", "Central Hub", K::Project, S::Active, "Urgencies, dailies and finances");
+  struct Part { const char* id; const char* title; S s; const char* note; const char* of; };
   const Part parts[] = {
-      {"flat-room", "Flat room and panels", S::Done, "M1: my windows round me"},
-      {"headset", "Room in the headset", S::Done, "M2: Beyond 2 and Index"},
-      {"agents-door", "Agents in the room", S::Done, "M3: the door on 127.0.0.1"},
-      {"city8", "City 8", S::Done, "RP_City8 round my desk"},
-      {"tv", "The TV", S::Done, "Whatever plays, on the wall"},
-      {"tv-remote", "TV remote", S::Waiting, "In review"},
-      {"boards", "Bank and task boards", S::Done, "Era and my Claude tasks"},
-      {"shops", "Shops", S::Done, "Programs and scripts"},
-      {"live-badge", "Live badge", S::Done, "What viewers see when I share"},
-      {"phone", "Discord phone", S::Done, "P puts it in my hand"},
-      {"sophont-body", "My sophont body", S::Waiting, "Customise window in review"},
-      {"task-npcs", "Task NPCs", S::Waiting, "Workspots in review"},
-      {"live-editing", "Live editing", S::Waiting, "Rebuild while it runs"},
-      {"carry-things", "Carry the TV, boards, shops", S::Waiting, "In review"},
-      {"artifacts", "Artifacts on panels", S::Waiting, "In review"},
-      {"mind-space", "Mind space", S::Active, "Home: this board"},
+      {"flat-room", "Flat room and panels", S::Done, "M1: my windows round me", "fullimmersion"},
+      {"headset", "Room in the headset", S::Done, "M2: Beyond 2 and Index", "fullimmersion"},
+      {"agents-door", "Agents in the room", S::Done, "M3: the door on 127.0.0.1", "fullimmersion"},
+      {"city8", "City 8", S::Done, "RP_City8 round my desk", "fullimmersion"},
+      {"tv", "The TV", S::Done, "Whatever plays, on the wall", "fullimmersion"},
+      {"tv-remote", "TV remote", S::Waiting, "In review", "tv"},
+      {"boards", "Bank and task boards", S::Done, "Era and my Claude tasks", "fullimmersion"},
+      {"shops", "Shops", S::Done, "Programs and scripts", "fullimmersion"},
+      {"live-badge", "Live badge", S::Done, "What viewers see when I share", "fullimmersion"},
+      {"phone", "Discord phone", S::Done, "P puts it in my hand", "fullimmersion"},
+      {"sophont-body", "My sophont body", S::Waiting, "Customise window in review", "fullimmersion"},
+      {"task-npcs", "Task NPCs", S::Waiting, "Workspots in review", "fullimmersion"},
+      {"live-editing", "Live editing", S::Waiting, "Rebuild while it runs", "flat-room"},
+      {"carry-things", "Carry the TV, boards, shops", S::Waiting, "In review", "flat-room"},
+      {"artifacts", "Artifacts on panels", S::Waiting, "In review", "flat-room"},
+      {"mind-space", "Mind space", S::Active, "Home: this globe", "fullimmersion"},
+      {"vr-mind", "Mind space in the headset", S::Planned, "Fly it in VR", "mind-space"},
+      {"mind-centre", "Something in the centre", S::Idea, "The middle is kept free for it", "mind-space"},
   };
   for (auto& p : parts) {
-    add(p.id, p.title, K::Task, p.s, p.note);
-    m.links.push_back({p.id, "fullimmersion", LinkKind::Part});
+    add(p.id, p.title, p.s == S::Idea ? K::Idea : K::Task, p.s, p.note);
+    m.links.push_back({p.id, p.of, LinkKind::Part});
   }
-  add("vr-mind", "Mind space in the headset", K::Idea, S::Idea, "Fly it in VR");
-  m.links.push_back({"vr-mind", "mind-space", LinkKind::Part});
   m.links.push_back({"fullimmersion", "second-brain", LinkKind::Leads});
   m.links.push_back({"central-hub", "second-brain", LinkKind::Leads});
   m.links.push_back({"switchboard", "second-brain", LinkKind::Leads});
@@ -596,7 +675,7 @@ MindMap starter_mind() {
   m.links.push_back({"task-npcs", "switchboard", LinkKind::Needs});
   m.links.push_back({"boards", "central-hub", LinkKind::Relates});
   m.links.push_back({"agents-door", "switchboard", LinkKind::Relates});
-  m.place_unplaced();
+  m.layout();
   return m;
 }
 

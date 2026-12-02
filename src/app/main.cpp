@@ -1969,14 +1969,22 @@ struct App {
     c.pitch = std::clamp(float(q("pitch", c.pitch * 180 / kPi) * kPi / 180), -1.5f, 1.5f);
     c.fov_y = std::clamp(float(q("fov", 70) * kPi / 180), 0.2f, 2.6f);
     View v = View::of_camera(c, float(w) / float(h));
+    Camera mind_look;
     if (mind.on()) {  // the mind space as you see it (yaw, pitch and fov still apply)
-      Camera mc = mind.camera();  // x, z and height (metres) move it over the board
-      mc.pos = {float(q("x", mc.pos.x)), float(std::clamp(q("height", mc.pos.y), 1.5, 800.0)), float(q("z", mc.pos.z))};
+      Camera mc = mind.camera();  // x, y and z (metres round the globe's centre) move it there, facing the middle
+      if (req.query.count("x") || req.query.count("y") || req.query.count("z")) {
+        mc.pos = {float(q("x", mc.pos.x)), float(q("y", mc.pos.y)), float(q("z", mc.pos.z))};
+        if (length(mc.pos) > 1e-3f) {
+          Vec3 d = normalize(mc.pos * -1.0f);
+          mc.yaw = std::atan2(d.x, -d.z);
+          mc.pitch = std::asin(std::clamp(d.y, -1.0f, 1.0f));
+        }
+      }
       mc.yaw = float(q("yaw", mc.yaw * 180 / kPi) * kPi / 180);
-      mc.pitch = std::clamp(float(q("pitch", mc.pitch * 180 / kPi) * kPi / 180), -1.56f, 1.5f);
+      mc.pitch = std::clamp(float(q("pitch", mc.pitch * 180 / kPi) * kPi / 180), -1.5f, 1.5f);
       mc.fov_y = std::clamp(float(q("fov", mc.fov_y * 180 / kPi) * kPi / 180), 0.2f, 2.6f);
       v = View::of_camera(mc, float(w) / float(h));
-      v.floor_y = 0;
+      mind_look = mc;
     }
     if (vr) {
       v.pos = head.position;
@@ -2006,7 +2014,14 @@ struct App {
       draws.push_back(d);
     }
     add_extras(draws);
-    if (mind.on()) renderer.draw_view(v, rtv.get(), w, h, mind.draws(), mind.beams());
+    if (mind.on()) {  // the stars and names turned to face this view, then back to yours
+      Camera keep = mind.camera();
+      mind.camera() = mind_look;
+      mind.frame(0, false, hwnd, renderer, *cards);
+      renderer.draw_view(v, rtv.get(), w, h, mind.draws(), mind.beams());
+      mind.camera() = keep;
+      mind.frame(0, false, hwnd, renderer, *cards);
+    }
     else renderer.draw_view(v, rtv.get(), w, h, draws, agent_beams);
     std::string png = encode_png(read_pixels(device.get(), tex.get(), w, h), w, h);
     if (png.empty()) return {500, "application/json", "{\"error\": \"couldn't encode the picture\"}"};
@@ -2919,7 +2934,7 @@ struct App {
     if (dx || dy) {
       Camera& cam = mind.on() ? mind.camera() : room.camera;
       cam.yaw += float(dx) * 0.0025f;
-      cam.pitch = std::clamp(cam.pitch - float(dy) * 0.0025f, mind.on() ? -1.553f : -1.45f, 1.45f);
+      cam.pitch = std::clamp(cam.pitch - float(dy) * 0.0025f, mind.on() ? -1.5f : -1.45f, 1.45f);
       SetCursorPos(m.x, m.y);
       touch();
     }

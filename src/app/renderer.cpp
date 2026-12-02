@@ -59,26 +59,15 @@ float4 ps_world(VO i) : SV_Target {
   // In a scene: over a city at night, smog lit orange from below, fading up to a deep blue-black. No floor.
   float3 haze = float3(0.16, 0.075, 0.035), top = float3(0.008, 0.010, 0.022);
   float3 city = lerp(haze, top, sqrt(saturate(d.y * 2.2 + 0.25)));
-  // The mind space (opts.y): deep space, far stars, and a dark board below with a faint metre grid and a
-  // brighter one every five, fading out with distance (further the higher you fly).
-  float3 sp = lerp(float3(0.020, 0.012, 0.045), float3(0.002, 0.003, 0.012), saturate(d.y * 1.5 + 0.3));
+  // The mind space (opts.y): deep space and far stars, all round.
+  float3 sp = lerp(float3(0.016, 0.010, 0.036), float3(0.004, 0.005, 0.016), d.y * 0.5 + 0.5);
   float3 ad = abs(d);
   float2 face = ad.x > ad.y && ad.x > ad.z ? d.yz / ad.x : (ad.y > ad.z ? d.xz / ad.y : d.xy / ad.z);
   float2 cell = floor(face * 160);
   float hsh = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
   float twinkle = saturate(1 - length(frac(face * 160) - 0.5) * 3) * step(0.985, hsh) * (hsh - 0.985) * 60;
   sp += twinkle * float3(0.75, 0.8, 1.0);
-  float2 fw = fwidth(p);
-  float m1 = max(fw.x, fw.y);
-  float2 g1 = abs(frac(p - 0.5) - 0.5) / fw;
-  float2 p5 = p / 5, fw5 = fwidth(p5);
-  float2 g5 = abs(frac(p5 - 0.5) - 0.5) / fw5;
-  float l1 = (1 - saturate(min(g1.x, g1.y))) * saturate(1 - m1 * 4);
-  float l5 = (1 - saturate(min(g5.x, g5.y))) * saturate(1 - m1 * 0.8);
-  float reach = abs(drop) * 5 + 40;
-  float bfade = saturate(1 - t / reach);
-  float3 board = float3(0.010, 0.010, 0.024) + float3(0.35, 0.30, 0.65) * (l1 * 0.07 + l5 * 0.2) * bfade;
-  float3 space = d.y < 0 && drop < 0 ? lerp(sp, board, below) : sp;
+  float3 space = sp;  // (no floor: the mind space is a globe)
   return float4(opts.y > 0.5 ? space : opts.x > 0.5 ? city : col, 1);
 }
 
