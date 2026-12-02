@@ -135,14 +135,13 @@ ID3D11ShaderResourceView* SpawnView::picture(const SpawnMenu& menu, const std::v
   bool searching = menu.search.find_first_not_of(' ') != std::string::npos;
   for (int i = 0; i < (int)menu.categories.size(); ++i) {
     auto r = menu.category_rect(i);
-    if (r.y + r.h > H - 150) break;
     bool on = i == menu.category && !searching, lit = hover.kind == SpawnMenu::Hit::Category && hover.index == i;
     if (on || lit) fill(dc, r, on ? mix(kSide, kAccent, 0.55f) : mix(kSide, kAccent, 0.22f), 12);
-    text(dc, widen(menu.categories[i]), {r.x + 16, r.y, r.x + r.w - 8, r.y + r.h}, mid, on ? RGB(255, 255, 255) : kText,
+    text(dc, widen(menu.categories[i]), {r.x + 16, r.y, r.x + r.w - 8, r.y + r.h}, r.h < 36 ? name : mid, on ? RGB(255, 255, 255) : kText,
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
   }
   text(dc, L"Click a tile and it comes to your hand: click again to put it down. Type to search. Esc or Tab closes.",
-       {SpawnMenu::kPad, H - 146, SpawnMenu::kSide - SpawnMenu::kPad, H - 10}, little, kDim, DT_WORDBREAK);
+       {SpawnMenu::kPad, H - SpawnMenu::kHint + 6, SpawnMenu::kSide - SpawnMenu::kPad, H - 8}, little, kDim, DT_WORDBREAK);
 
   // The search box and the buttons.
   auto sr = menu.search_rect();

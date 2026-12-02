@@ -26,7 +26,8 @@ struct SpawnTile {
 struct SpawnMenu {
   // The menu's picture, in pixels.
   static constexpr int kW = 1280, kH = 800;
-  static constexpr int kSide = 240, kTop = 92, kPad = 18, kTileW = 186, kTileH = 158, kGap = 14, kCatH = 52;
+  static constexpr int kSide = 240, kTop = 92, kPad = 18, kTileW = 186, kTileH = 158, kGap = 14, kCatH = 46,
+                       kHint = 124;  // the hint at the side's foot
 
   struct Rect {
     int x = 0, y = 0, w = 0, h = 0;

@@ -72,7 +72,12 @@ void SpawnMenu::pick_category(int i) {
   scroll = 0;
 }
 
-SpawnMenu::Rect SpawnMenu::category_rect(int i) const { return {kPad, kTop + i * (kCatH + 6), kSide - 2 * kPad, kCatH}; }
+SpawnMenu::Rect SpawnMenu::category_rect(int i) const {
+  // As many as there are, down to the hint at the bottom: closer together when there are a lot.
+  int n = std::max<int>(1, int(categories.size())), room = kH - kHint - kTop;
+  int step = std::min(kCatH + 6, room / n);
+  return {kPad, kTop + i * step, kSide - 2 * kPad, std::max(20, step - 4)};
+}
 
 SpawnMenu::Rect SpawnMenu::tile_rect(int slot) const {
   int c = slot % columns(), r = slot / columns();
