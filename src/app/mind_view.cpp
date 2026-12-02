@@ -283,7 +283,7 @@ void MindView::fit(float aspect) {
   // Back from the globe until all of it is in view, looking at its centre a little from above.
   float r = map_.outer() + 6;
   float t = std::tan(cam_.fov_y / 2) * std::min(1.0f, aspect);
-  float d = std::clamp(r / std::sin(std::atan(t)) * 1.02f, 20.0f, 3000.0f);
+  float d = std::clamp(r / std::sin(std::atan(t)) * 0.78f, 20.0f, 3000.0f);  // (the far edge may clip: the stars sit nearer)
   Vec3 from = normalize(Vec3{0, 0.32f, 1});
   cam_.pos = from * d;
   look_at({0, 0, 0});
