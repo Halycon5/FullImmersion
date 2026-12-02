@@ -321,9 +321,9 @@ void MindMap::layout() {
         d = dir_of(c.lon, c.lat);
       } else {
         size_t in_ring = two ? (count + 1) / 2 : count;
-        // Wide enough that neighbours round the ring stand about 10 m apart at their shell.
-        float spread = std::asin(std::min(0.85f, float(in_ring) * 10.0f / (2 * kPi * rc)));
-        spread = std::clamp(spread, 0.16f, 0.85f) * (two && k % 2 ? 1.55f : 1.0f);
+        // Wide enough that neighbours round the ring stand about 15 m apart at their shell (room for their names).
+        float spread = std::asin(std::min(0.9f, float(in_ring) * 15.0f / (2 * kPi * rc)));
+        spread = std::clamp(spread, 0.2f, 1.0f) * (two && k % 2 ? 1.45f : 1.0f);
         spread *= 0.88f + 0.24f * hash01(c.id, 3);
         float az = az0 + 2 * kPi * float(k) / float(count) + 0.35f * (hash01(c.id, 4) - 0.5f);
         d = dp * std::cos(spread) + (u * std::cos(az) + v * std::sin(az)) * std::sin(spread);
@@ -507,7 +507,7 @@ std::vector<MindLine> mind_lines(const MindMap& m, int hovered, Quat spin) {
         float s0 = std::sin((1 - t) * angle) / std::sin(angle), s1 = std::sin(t * angle) / std::sin(angle);
         d = da * s0 + db * s1;
       }
-      float r = ra + (rb - ra) * t + std::sin(t * kPi) * angle * 0.18f * (ra + rb) / 2;
+      float r = ra + (rb - ra) * t + std::sin(t * kPi) * angle * 0.12f * (ra + rb) / 2;
       pts.push_back(rotate(spin, normalize(d) * r));
     }
     // Stop at the stars' edges.

@@ -1193,6 +1193,7 @@ struct App {
     c.pitch = std::clamp(float(q("pitch", c.pitch * 180 / kPi) * kPi / 180), -1.5f, 1.5f);
     c.fov_y = std::clamp(float(q("fov", 70) * kPi / 180), 0.2f, 2.6f);
     View v = View::of_camera(c, float(w) / float(h));
+    Camera mind_look;
     if (mind.on()) {  // the mind space as you see it (yaw, pitch and fov still apply)
       Camera mc = mind.camera();  // x, y and z (metres round the globe's centre) move it there, facing the middle
       if (req.query.count("x") || req.query.count("y") || req.query.count("z")) {
@@ -1207,6 +1208,7 @@ struct App {
       mc.pitch = std::clamp(float(q("pitch", mc.pitch * 180 / kPi) * kPi / 180), -1.5f, 1.5f);
       mc.fov_y = std::clamp(float(q("fov", mc.fov_y * 180 / kPi) * kPi / 180), 0.2f, 2.6f);
       v = View::of_camera(mc, float(w) / float(h));
+      mind_look = mc;
     }
     if (vr) {
       v.pos = head.position;
@@ -1236,7 +1238,14 @@ struct App {
       draws.push_back(d);
     }
     add_extras(draws);
-    if (mind.on()) renderer.draw_view(v, rtv.get(), w, h, mind.draws(), mind.beams());
+    if (mind.on()) {  // the stars and names turned to face this view, then back to yours
+      Camera keep = mind.camera();
+      mind.camera() = mind_look;
+      mind.frame(0, false, hwnd, renderer, *cards);
+      renderer.draw_view(v, rtv.get(), w, h, mind.draws(), mind.beams());
+      mind.camera() = keep;
+      mind.frame(0, false, hwnd, renderer, *cards);
+    }
     else renderer.draw_view(v, rtv.get(), w, h, draws, agent_beams);
     std::string png = encode_png(read_pixels(device.get(), tex.get(), w, h), w, h);
     if (png.empty()) return {500, "application/json", "{\"error\": \"couldn't encode the picture\"}"};
