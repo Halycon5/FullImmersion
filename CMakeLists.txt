@@ -10,7 +10,7 @@ enable_testing()
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
             src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp
             src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp
-            src/core/tasks.cpp src/core/crowd.cpp)
+            src/core/tasks.cpp src/core/crowd.cpp src/core/mover.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_board_tests tests/test_boards.cpp)
@@ -28,7 +28,7 @@ target_link_libraries(sophont_check PRIVATE fi_core)
 add_test(NAME sophont COMMAND sophont_check)
 
 # fi_rz: RZ Engine's sophont, vendored from Halycon5/RZ-Engine-Optimized (src/rz/VENDORED.md says which commit): the
-# avatar model and its looks and the patterns they wear (asset/), the body's procedural animation (game/), and what they stand on (core/). No GPU.
+# avatar model and its looks and the patterns they wear (asset/), the body's procedural animation and the player's movement (game/), and what they stand on (core/). No GPU.
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 FetchContent_Declare(ufbx
@@ -40,6 +40,7 @@ enable_language(C)
 add_library(fi_rz STATIC
   ${ufbx_SOURCE_DIR}/ufbx.c src/rz/asset/third_party.c
   src/rz/core/csg.cpp src/rz/core/json.cpp src/rz/core/jobs.cpp
+  src/rz/core/brush.cpp src/rz/core/collide.cpp src/rz/game/movement.cpp src/rz/game/climb.cpp
   src/rz/asset/model.cpp src/rz/asset/model_bones.cpp src/rz/asset/model_gltf.cpp src/rz/asset/model_fbx.cpp
   src/rz/asset/avatar_choices.cpp src/rz/asset/avatar_cuts.cpp src/rz/asset/avatar_load.cpp src/rz/asset/avatar_pieces.cpp
   src/rz/asset/body_parts.cpp src/rz/asset/proc_texture.cpp src/rz/asset/proc_texture_maps.cpp

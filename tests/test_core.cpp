@@ -4,6 +4,7 @@
 #include "core/room.h"
 #include "core/scene.h"
 #include "core/map.h"
+#include "core/mover.h"
 #include "core/body.h"
 #include "core/live.h"
 #include "core/phone.h"
@@ -592,6 +593,62 @@ static void test_jump() {
   CHECK(near(p.z, 4.9f) && f.on_ground);
 }
 
+static void test_mover() {
+  // RZ's movement over the same 0.9 m ledge (z 2 to 4): too high to walk up; jumped, or climbed.
+  Scene s;
+  s.quad("concretefloor005a", {-20, 0, -20}, {40, 0, 0}, {0, 0, 40});
+  s.quad("concretefloor005a", {-5, 0.9f, 2}, {10, 0, 0}, {0, 0, 2});
+  s.quad("concretefloor005a", {-5, 0, 2}, {10, 0, 0}, {0, 0.9f, 0});
+  s.quad("concretefloor005a", {-5, 0, 4}, {10, 0, 0}, {0, 0.9f, 0});
+  Collider c;
+  c.build(s);
+  Mover m;
+  m.build(c);
+  CHECK(m.brushes() == 8);
+  auto run = [&](MoverKeys k, float secs) {
+    for (int i = 0; i < int(secs * 60); ++i) m.step(k, 1 / 60.f);
+  };
+  MoverKeys still;
+  m.place({0, 0.5f, 10});
+  run(still, 1);
+  CHECK(m.on_ground() && near(m.feet().y, 0.02f, 0.01f));  // dropped onto the floor (the slab's top)
+  MoverKeys walk;
+  walk.forward = 1, walk.yaw = kPi / 2;  // along +x
+  run(walk, 1);
+  float v = length(m.vel());
+  CHECK(v > 2.7f && v < 3.0f);  // RZ's walk: 2.9 m/s
+  walk.run = true;
+  run(walk, 1.5f);
+  v = length(m.vel());
+  CHECK(v > 5.8f && v < 6.3f);  // its run: 6.1
+  m.place({0, 0.02f, 1});
+  MoverKeys at = walk;
+  at.run = false, at.yaw = kPi;  // toward +z, the ledge
+  run(at, 1.5f);
+  CHECK(m.feet().z < 2 && m.feet().y < 0.1f);  // stopped by it
+  at.jump = true;  // a press: a jump, still pushing on
+  m.step(at, 1 / 60.f);
+  at.jump = false;
+  for (int i = 0; i < 90 && !(m.feet().y > 0.8f && m.on_ground()); ++i) m.step(at, 1 / 60.f);
+  run(still, 0.5f);
+  CHECK(m.on_ground() && near(m.feet().y, 0.92f, 0.02f) && m.feet().z > 1.7f);  // jumped up onto it
+  m.place({0, 0.02f, 1.7f});
+  MoverKeys look = still;
+  look.yaw = kPi, look.pitch = -0.9f;
+  run(look, 0.2f);
+  CHECK(m.hold_in_reach(0, look) && m.hold_in_reach(1, look));  // its edge, under your hands
+  look.grab[0] = look.grab[1] = true;
+  run(look, 0.3f);
+  CHECK(m.climbing());
+  look.jump = true;  // haul over
+  m.step(look, 1 / 60.f);
+  look.jump = false, look.grab[0] = look.grab[1] = false;
+  run(look, 1.5f);
+  CHECK(!m.climbing() && m.on_ground() && near(m.feet().y, 0.92f, 0.02f) && m.feet().z > 1.7f);
+  m.set_way(MoveWay::Triple);
+  CHECK(m.way() == MoveWay::Triple);
+}
+
 static void test_live() {
   CHECK(friendly_app_name("C:#Program Files#obs-studio#bin#64bit#obs64.exe") == "OBS");
   CHECK(friendly_app_name("C:#Users#Fox#AppData#Local#Discord#app-1.0.9200#Discord.exe") == "Discord");
@@ -867,6 +924,7 @@ int main() {
   test_rig();
   test_map();
   test_jump();
+  test_mover();
   test_live();
   test_phone();
   test_task_kinds();
