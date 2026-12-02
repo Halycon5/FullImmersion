@@ -427,8 +427,8 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     Beam b;
     b.from = l.from, b.to = l.to;
     // Lines keep a visible width far off (a beam is metres wide).
-    float far = length((l.from + l.to) * 0.5f - cam_.pos);
-    b.width = l.width * std::clamp(far / 60.0f, 1.0f, 3.0f);
+    float away = length((l.from + l.to) * 0.5f - cam_.pos);
+    b.width = l.width * std::clamp(away / 60.0f, 1.0f, 3.0f);
     for (int k = 0; k < 4; ++k) b.rgba[k] = l.rgba[k];
     b.behind = true;
     beams_.push_back(b);
