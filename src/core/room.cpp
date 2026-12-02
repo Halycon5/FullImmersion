@@ -147,7 +147,8 @@ std::string Room::to_json() const {
   for (size_t i = 0; i < panels.size(); ++i) {
     const Panel& p = panels[i];
     o += i ? ",\n    " : "\n    ";
-    o += "{\"exe\": " + quote(p.exe) + ", \"title\": " + quote(p.title) + ", \"yaw\": " + number(p.yaw) +
+    o += "{\"exe\": " + quote(p.exe) + ", \"title\": " + quote(p.title) +
+         (p.url.empty() ? std::string() : ", \"url\": " + quote(p.url)) + ", \"yaw\": " + number(p.yaw) +
          ", \"height\": " + number(p.height) + ", \"distance\": " + number(p.distance) +
          ", \"width\": " + number(p.width) + ", \"aspect\": " + number(p.aspect) + ", \"pitch\": " + number(p.pitch) +
          ", \"at\": [" + number(p.anchor.x) + ", " + number(p.anchor.y) + ", " + number(p.anchor.z) + "]}";
@@ -173,6 +174,7 @@ bool Room::from_json(const std::string& text) {
       Panel p;
       p.exe = e.str("exe");
       p.title = e.str("title");
+      p.url = e.str("url");
       p.yaw = (float)e.num("yaw", 0);
       p.height = (float)e.num("height", 0);
       p.distance = std::clamp((float)e.num("distance", p.distance), 0.3f, 20.0f);
@@ -236,6 +238,45 @@ bool snap_to_panels(std::vector<Panel>& panels, int i, float reach) {
   return found;
 }
 
+void tidy(std::vector<Panel>& panels, Vec3 eye, float yaw, float distance) {
+  if (panels.empty()) return;
+  const float gap = 0.05f, widest = 2.3f;  // a row spans at most about 130 degrees
+  std::vector<int> order(panels.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = int(i);
+  auto round_from = [&](const Panel& p) {  // where it is now, left to right as seen from `eye`
+    Vec3 d = p.centre() - eye;
+    float a = std::atan2(d.x, -d.z) - yaw;
+    return std::atan2(std::sin(a), std::cos(a));
+  };
+  std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return round_from(panels[a]) < round_from(panels[b]); });
+  std::vector<std::vector<int>> rows(1);
+  float span = 0;
+  for (int i : order) {
+    float s = (panels[i].width + gap) / distance;
+    if (span + s > widest && !rows.back().empty()) rows.emplace_back(), span = 0;
+    rows.back().push_back(i);
+    span += s;
+  }
+  float y = 0;
+  for (size_t r = 0; r < rows.size(); ++r) {
+    float total = 0, tall = 0;
+    for (int i : rows[r]) total += (panels[i].width + gap) / distance, tall = std::max(tall, panels[i].panel_height());
+    if (r > 0) y += tall / 2;
+    float at = yaw - total / 2;
+    for (int i : rows[r]) {
+      Panel& p = panels[i];
+      float s = (p.width + gap) / distance;
+      p.anchor = eye;
+      p.distance = distance;
+      p.yaw = at + s / 2;
+      p.height = y;
+      p.pitch = 0;
+      at += s;
+    }
+    y += tall / 2 + Panel::kHandleGap + Panel::kHandleHeight + gap;
+  }
+}
+
 int reattach(std::vector<Panel>& panels, const std::vector<OpenWindow>& open) {
   std::vector<bool> taken(open.size(), false);
   for (auto& p : panels)
@@ -244,7 +285,7 @@ int reattach(std::vector<Panel>& panels, const std::vector<OpenWindow>& open) {
   int found = 0;
   for (int pass = 0; pass < 2; ++pass) {  // exact titles first, then any window of the same program
     for (auto& p : panels) {
-      if (p.window) continue;
+      if (p.window || !p.url.empty()) continue;  // a web page is opened again, not found
       for (size_t i = 0; i < open.size(); ++i) {
         if (taken[i] || open[i].exe != p.exe || (pass == 0 && open[i].title != p.title)) continue;
         p.window = open[i].window;

@@ -137,7 +137,7 @@ void BoardsView::reload() {
 void BoardsView::frame(double now_ms, const std::vector<Agent>& agents, std::vector<Panel>& panels,
                        std::vector<ID3D11ShaderResourceView*>& pictures) {
   if (!device_) return;
-  if (now_ms >= next_read_) {
+  if (now_ms >= next_read_ && carrying_.empty()) {
     reload();
     next_read_ = now_ms + 3000;
   }
@@ -155,6 +155,8 @@ void BoardsView::frame(double now_ms, const std::vector<Agent>& agents, std::vec
   });
 
   ids_up_.clear();
+  shown_ids_.clear();
+  shown_.clear();
   int extra = 0;
   for (auto* b : boards) {
     ids_up_.push_back(b->id);
@@ -174,9 +176,55 @@ void BoardsView::frame(double now_ms, const std::vector<Agent>& agents, std::vec
     c.set_pose({pl.x, pl.y, pl.z}, {std::sin(yaw), 0, -std::cos(yaw)});
     panels.push_back(c);
     pictures.push_back(p.srv.get());
+    shown_ids_.push_back(b->id);
+    shown_.push_back(c);
   }
   for (auto it = painted_.begin(); it != painted_.end();)
     it = std::find(ids_up_.begin(), ids_up_.end(), it->first) == ids_up_.end() ? painted_.erase(it) : std::next(it);
+}
+
+void BoardsView::move_live(const std::string& id, Vec3 centre, Vec3 out) {
+  carrying_ = id;
+  BoardPlace pl;
+  if (auto it = places_.find(id); it != places_.end()) pl = it->second;
+  else
+    for (size_t k = 0; k < shown_ids_.size(); ++k)
+      if (shown_ids_[k] == id) pl.width = shown_[k].width;
+  pl.x = centre.x, pl.y = centre.y, pl.z = centre.z;
+  pl.yaw = std::atan2(out.x, -out.z) * 180 / kPi;  // (the way its face looks, as places.json has it)
+  places_[id] = pl;
+}
+
+void BoardsView::let_go(const std::string& id) {
+  carrying_.clear();
+  if (dirs_.empty()) return;
+  // places.json in the first folder: what's there kept, this board's spot written over.
+  std::wstring file = dirs_[0] + L"\\places.json";
+  json::Value all;
+  if (!read_json(file, all) || all.kind != json::Value::Kind::Object) all = json::Value{}, all.kind = json::Value::Kind::Object;
+  auto it = places_.find(id);
+  if (it == places_.end()) return;
+  std::string o = "{";
+  bool first = true;
+  auto put = [&](const std::string& k, const BoardPlace& p) {
+    o += std::string(first ? "\n  " : ",\n  ") + json::quote(k) + ": {\"x\": " + json::number(p.x) + ", \"y\": " +
+         json::number(p.y) + ", \"z\": " + json::number(p.z) + ", \"yaw\": " + json::number(p.yaw) +
+         ", \"width\": " + json::number(p.width) + "}";
+    first = false;
+  };
+  for (auto& [k, v] : all.o) {
+    if (k == id || v.kind != json::Value::Kind::Object) continue;
+    BoardPlace p;
+    p.x = float(v.num("x", 0)), p.y = float(v.num("y", 0)), p.z = float(v.num("z", 0));
+    p.yaw = float(v.num("yaw", 0)), p.width = float(v.num("width", p.width));
+    put(k, p);
+  }
+  put(id, it->second);
+  o += "\n}\n";
+  CreateDirectoryW(dirs_[0].c_str(), nullptr);
+  std::ofstream f(file, std::ios::binary | std::ios::trunc);
+  f << o;
+  next_read_ = 0;
 }
 
 // --- painting ---

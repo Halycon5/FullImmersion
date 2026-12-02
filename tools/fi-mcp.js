@@ -46,6 +46,13 @@ const TOOLS = [
     description: 'Pin one of Milk\'s open windows into the room as a panel. Give "window" (an id from room_windows) or ' +
       '"match" (text in its title or program), and where to put it if you like.',
     inputSchema: { type: 'object', properties: Object.assign({ as: AS, window: { type: 'integer' }, match: { type: 'string' } }, PLACE) } },
+  { name: 'room_artifact', route: ['POST', '/artifact'],
+    description: "Show a Claude artifact (a claude.ai page, e.g. one you just published) on a new panel in Milk's " +
+      'room. She can read, scroll, click and type in it like any window. claude.ai links only; no url opens her ' +
+      'artifacts gallery. Use room_unpin to take it away.',
+    inputSchema: { type: 'object', properties: Object.assign({ as: AS,
+      url: { type: 'string', description: 'https://claude.ai/... (an artifact link). Default: the gallery.' },
+      title: { type: 'string', description: 'A name for the panel until the page gives its own.' } }, PLACE) } },
   { name: 'room_move', route: ['POST', '/move'],
     description: 'Move or resize a panel. Anything not given stays as it is.',
     inputSchema: { type: 'object', required: ['panel'], properties: Object.assign({ as: AS, panel: PANEL }, PLACE) } },
@@ -95,6 +102,36 @@ const TOOLS = [
     description: "The people in Milk's city: each of Claude's tasks, where it stands and what it's doing, and the " +
       'places each kind of work goes.',
     inputSchema: { type: 'object', properties: {} } },
+  { name: 'mind_map', route: ['GET', '/mind'], reads: true,
+    description: "Milk's mind space (Home in FullImmersion), her second mind: her projects, subtasks, goals and ideas " +
+      'as stars on a globe round an empty centre (bases innermost, each layer deeper further out), with how they ' +
+      'link. Each star has an id, title, kind, status, note, what it opens, and lon/lat if pinned a particular way. ' +
+      'The same as %APPDATA%\\FullImmersion\\mind.json.',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'mind_star', route: ['POST', '/mind/star'],
+    description: "Add a star to Milk's mind space, or change one (give its id; only what you give changes). " +
+      'part_of links it under another star (a subtask of a project): it goes one layer further out, beside it.',
+    inputSchema: { type: 'object', properties: {
+      as: AS,
+      id: { type: 'string', description: 'An existing star to change; leave out to add one (made from the title).' },
+      title: { type: 'string' },
+      kind: { type: 'string', enum: ['project', 'task', 'goal', 'idea'] },
+      status: { type: 'string', enum: ['idea', 'planned', 'active', 'waiting', 'blocked', 'done', 'dropped'] },
+      note: { type: 'string', description: 'A line under the title.' },
+      open: { type: 'string', description: 'A link, file or folder a double-click on the star opens.' },
+      part_of: { type: 'string', description: 'The id of the star this is part of.' },
+      lon: { type: 'number', description: 'Degrees round the centre (0 ahead, 90 right); with lat, pins its way.' },
+      lat: { type: 'number', description: 'Degrees up (-90 to 90).' } } } },
+  { name: 'mind_link', route: ['POST', '/mind/link'],
+    description: 'Link two stars in the mind space (or change how, or take the link away with remove).',
+    inputSchema: { type: 'object', required: ['from', 'to'], properties: {
+      as: AS, from: { type: 'string' }, to: { type: 'string' },
+      kind: { type: 'string', enum: ['part', 'needs', 'leads', 'relates'],
+              description: 'part: from is part of to; needs: from waits on to; leads: from leads to to (a goal); relates.' },
+      remove: { type: 'boolean' } } } },
+  { name: 'mind_remove', route: ['POST', '/mind/remove'],
+    description: 'Take a star (and its links) out of the mind space.',
+    inputSchema: { type: 'object', required: ['id'], properties: { as: AS, id: { type: 'string' } } } },
   { name: 'room_leave', route: ['POST', '/leave'],
     description: 'Leave the room (your name card goes).',
     inputSchema: { type: 'object', properties: { as: AS } } },

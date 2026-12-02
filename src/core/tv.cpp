@@ -37,6 +37,60 @@ int pick_session(const std::vector<MediaSession>& sessions, const std::string& c
   return best;
 }
 
+int pick_remote_session(const std::vector<MediaSession>& sessions, const std::string& tv, const std::string& current) {
+  int best = -1, best_score = 0;
+  for (int i = 0; i < (int)sessions.size(); ++i) {
+    const auto& s = sessions[i];
+    bool playing = s.status == MediaSession::Status::Playing, paused = s.status == MediaSession::Status::Paused;
+    int score = 0;
+    if (!tv.empty() && s.app == tv) score = 6;
+    else if (playing) score = s.app == current ? 5 : 4;
+    else if (paused) score = s.app == current ? 3 : 1;
+    if (score > best_score) best = i, best_score = score;
+  }
+  return best;
+}
+
+namespace {
+constexpr int kBarY0 = 86, kBarY1 = 104, kBarX0 = 40, kBarX1 = kRemoteW - 40;  // the progress bar
+constexpr int kButtonsY0 = 122, kButtonsY1 = kRemoteH - 10;
+}  // namespace
+
+void remote_button_rect(int i, int& x0, int& y0, int& x1, int& y1) {
+  int w = (kBarX1 - kBarX0) / 6;
+  x0 = kBarX0 + i * w + 6, x1 = kBarX0 + (i + 1) * w - 6;
+  y0 = kButtonsY0, y1 = kButtonsY1;
+}
+
+void remote_bar_rect(int& x0, int& y0, int& x1, int& y1) { x0 = kBarX0, y0 = kBarY0, x1 = kBarX1, y1 = kBarY1; }
+
+RemoteHit remote_hit(float u, float v) {
+  RemoteHit h;
+  float x = u * kRemoteW, y = v * kRemoteH;
+  if (y >= kBarY0 - 14 && y <= kBarY1 + 8 && x >= kBarX0 && x <= kBarX1) {  // the bar, a little taller to hit
+    h.part = RemoteHit::Part::Progress;
+    h.fraction = (x - kBarX0) / float(kBarX1 - kBarX0);
+    return h;
+  }
+  for (int i = 0; i < 6; ++i) {
+    int x0, y0, x1, y1;
+    remote_button_rect(i, x0, y0, x1, y1);
+    if (x >= x0 - 6 && x <= x1 + 6 && y >= y0 && y <= y1) {
+      h.part = RemoteHit::Part(i + 1);
+      return h;
+    }
+  }
+  return h;
+}
+
+std::string media_clock_text(double seconds) {
+  long t = seconds < 0 ? 0 : long(seconds + 0.5);
+  char buf[32];
+  if (t >= 3600) std::snprintf(buf, sizeof buf, "%ld:%02ld:%02ld", t / 3600, (t / 60) % 60, t % 60);
+  else std::snprintf(buf, sizeof buf, "%ld:%02ld", t / 60, t % 60);
+  return buf;
+}
+
 std::string exe_hint(const std::string& app) {
   std::string a = lower(app);
   if (a.empty()) return "";
