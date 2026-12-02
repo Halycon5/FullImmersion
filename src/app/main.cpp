@@ -57,6 +57,7 @@
 #include "app/xr.h"
 #include "core/artifacts.h"
 #include "core/map.h"
+#include "core/mover.h"
 #include "core/body.h"
 #include "core/phone.h"
 #include "core/sophont.h"
@@ -88,7 +89,8 @@ constexpr int kHotkeyToggle = 1, kHotkeyQuit = 2, kHotkeyLook = 3, kHotkeyLive =
               kHotkeyMind = 6;
 constexpr UINT kMenuPinBase = 1000, kMenuQuit = 1, kMenuHide = 2, kMenuDesk = 3, kMenuSceneCity = 4,
                kMenuSceneNone = 5, kMenuSceneFlat = 6, kMenuTv = 7, kMenuTidy = 8,
-               kMenuCustomise = 9, kMenuMind = 16;
+               kMenuCustomise = 9, kMenuMind = 16,
+               kMenuWayBasic = 50, kMenuWaySkate = 51, kMenuWayTriple = 52;
 constexpr UINT kMenuCloser = 10, kMenuFarther = 11, kMenuBigger = 12, kMenuSmaller = 13, kMenuUnpin = 14,
                kMenuNative = 15;
 constexpr UINT kMenuLiveAuto = 20, kMenuLiveOn = 21, kMenuLiveOff = 22;
@@ -228,7 +230,12 @@ struct App {
   std::wstring asset_dir;
   float scene_floor = 1e9f;     // the floor the scene was made for
   std::optional<Vec3> walk_to;  // a spot double-clicked on the floor: on the way there
-  Collider::Fall falling;       // you, off the floor (a jump, a drop); flat only
+  Collider::Fall falling;       // you, off the floor (a jump, a drop): the apartment's
+  Mover mover;                  // you on a map, moving as RZ Engine's player moves
+  Vec3 mover_cam;               // where it last put the camera (moved since by anything else: it's put there)
+  bool hand_down[2] = {false, false};  // mouselook: a mouse button holding on to a ledge (left hand, right)
+  float drag_fwd = 0, drag_side = 0;   // a middle-button drag, as a stick
+  double walk_to_since = 0;
   bool space_was_down = false;
   DWORD last_down_ms = 0;
   POINT last_down{-100, -100};
@@ -719,6 +726,19 @@ struct App {
       mind.on_mouse(hwnd, msg, wp, local, renderer, [this] { take_keys(); });
       return;
     }
+    if (mouselook && mover_on() && !spawn_open) {  // the mouse buttons are your hands: a ledge in reach, held, is held on to
+      bool down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN, up = msg == WM_LBUTTONUP || msg == WM_RBUTTONUP;
+      int h = msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP;
+      if (up && hand_down[h]) {
+        hand_down[h] = false;
+        return;
+      }
+      if (down && !on_live_picture(pick_at(middle())) && mover.hold_in_reach(h, mover_keys())) {
+        hand_down[h] = true;
+        walk_to.reset();
+        return;
+      }
+    }
     if (mouselook) {
       local = middle();  // you aim with your head; the dot is the pointer
       if (msg == WM_RBUTTONUP) set_mouselook(false);  // a menu wants the cursor
@@ -760,8 +780,13 @@ struct App {
           carry_pose(carried.panel, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
           move_movable(carried);
         } else if (drag == Drag::Walk) {  // like a stick: up walks ahead
-          walk_by(float(drag_from.y - local.y) * 0.006f, float(local.x - drag_from.x) * 0.006f);
-          drag_from = local;
+          if (mover_on()) {  // (held off the middle, as far as you like: how hard you push)
+            drag_fwd = std::clamp(float(drag_from.y - local.y) / 60.0f, -1.0f, 1.0f);
+            drag_side = std::clamp(float(local.x - drag_from.x) / 60.0f, -1.0f, 1.0f);
+          } else {
+            walk_by(float(drag_from.y - local.y) * 0.006f, float(local.x - drag_from.x) * 0.006f);
+            drag_from = local;
+          }
         }
         touch();
       } else if (msg == WM_MOUSEWHEEL && drag == Drag::Move &&
@@ -778,6 +803,7 @@ struct App {
         touch();
       } else if ((msg == WM_LBUTTONUP && drag != Drag::Walk) || (msg == WM_MBUTTONUP && drag == Drag::Walk)) {
         drag = Drag::None;
+        drag_fwd = drag_side = 0;
         drag_panel = -1;
         if (drag_movable >= 0) let_go_movable(carried);
         drag_movable = -1;
@@ -886,6 +912,7 @@ struct App {
         if (twice && !hit) {  // a double-click on the floor: walk there
           if (auto p = floor_at(local)) {
             walk_to = *p;
+            walk_to_since = now_ms();
             last_down_ms = 0;
             break;
           }
@@ -936,6 +963,7 @@ struct App {
         renderer.set_scene(nullptr, L"");
         scene = Scene{};
         collider = Collider{};
+        mover = Mover{};
         scene_floor = 1e9f;
         map_on = false;
         if (shops) shops->place(false, {}, 0, floor);
@@ -953,6 +981,7 @@ struct App {
       if (room.scene == "city8") logf("RP_City8's map: %s; the apartment instead", err.c_str());
       scene = make_city8_apartment(floor);
       collider = Collider{};
+      mover = Mover{};
     }
     scene_floor = floor;
     map_on = map;
@@ -1003,6 +1032,10 @@ struct App {
       return tex == "white" ? std::array<float, 3>{1, 1, 1} : renderer.average_colour(asset_dir, tex);
     });
     collider.build(scene);
+    double t0 = now_ms();
+    mover.build(collider);
+    mover.set_height(my_look.height);
+    logf("map: %zu brushes to move over (%.0f ms)", mover.brushes(), now_ms() - t0);
     return true;
   }
   float eye_height() const { return -scene_floor; }  // flat: the eyes stand this high over the floor
@@ -1015,6 +1048,8 @@ struct App {
     if (collider.ground(p.x, p.z, p.y - eye_height() + 1.0f, 60, g)) p.y = g + eye_height();
     else if (collider.ground(0, 0, 1.0f, 60, g)) p = {0, g + eye_height(), 0};
     else p = {};
+    mover.place({p.x, p.y - eye_height() + 0.05f, p.z});
+    mover_cam = p;
   }
   float floor_here() const {
     if (vr && xr) return xr->floor_y();
@@ -1024,7 +1059,50 @@ struct App {
   // Where Milk stands: her feet on the floor.
   Vec3 milk_feet() const {
     if (vr && xr) return {head.position.x, rig.pos.y + xr->floor_y(), head.position.z};
+    if (mover_on() && length(room.camera.pos - mover_cam) < 0.01f) return mover.feet();  // (not moved since by another)
     return room.camera.pos + Vec3{0, floor_here(), 0};
+  }
+  bool mover_on() const { return !vr && !mover.empty(); }
+  // What the keys (and a middle-button drag, and a double-click's walk) ask of your movement this frame.
+  MoverKeys mover_keys() {
+    MoverKeys k;
+    k.yaw = room.camera.yaw, k.pitch = room.camera.pitch;
+    if (visible && GetForegroundWindow() == hwnd && !spawn_open) {
+      auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+      k.forward = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
+      k.side = float(key('D')) - float(key('A'));
+      k.run = key(VK_SHIFT);
+      k.jump = key(VK_SPACE);
+      k.duck = key('C') || (key(VK_CONTROL) && !key(VK_MENU));  // (Ctrl+Alt is the room's own keys)
+      for (int h = 0; h < 2; ++h) k.grab[h] = mouselook && hand_down[h] && key(h ? VK_RBUTTON : VK_LBUTTON);
+    }
+    k.forward += drag_fwd, k.side += drag_side;
+    return k;
+  }
+  // A frame of moving as RZ does: the keys in, a tick or two of its movement, the camera at your eyes.
+  void mover_frame(float dt) {
+    for (int h = 0; h < 2; ++h)
+      if (hand_down[h] && (!mouselook || !(GetAsyncKeyState(h ? VK_RBUTTON : VK_LBUTTON) & 0x8000))) hand_down[h] = false;
+    MoverKeys k = mover_keys();
+    bool asked = k.forward != 0 || k.side != 0 || k.jump || k.duck || k.grab[0] || k.grab[1];
+    if (asked) walk_to.reset();
+    if (walk_to) {  // gliding to a spot double-clicked on the floor: walking there
+      Vec3 d = *walk_to - room.camera.pos;
+      d.y = 0;
+      if (length(d) < 0.2f || now_ms() - walk_to_since > 15000) walk_to.reset();
+      else if (now_ms() - walk_to_since > 600 && length(Vec3{mover.vel().x, 0, mover.vel().z}) < 0.3f) walk_to.reset();  // in the way
+      else k.forward = 1, k.yaw = std::atan2(d.x, -d.z), k.pitch = 0;
+    }
+    if (length(room.camera.pos - mover_cam) > 0.01f) {  // moved by something else (the desk, an agent, a load)
+      mover.place({room.camera.pos.x, room.camera.pos.y - eye_height() + 0.05f, room.camera.pos.z});
+    }
+    Vec3 before = mover.feet();
+    mover.step(k, dt);
+    Vec3 f = mover.feet();
+    room.camera.pos = f + Vec3{0, eye_height() * mover.eye_share(), 0};
+    mover_cam = room.camera.pos;
+    if (mover.take_impact() > 3.0f) play_step(f);  // a hard landing
+    if (length(f - before) > 1e-4f || asked) touch();
   }
   // Where NPCs can walk, worked out again for this map (on a thread).
   void place_npc_spots(float floor) { npcs.set_map(scene, collider, floor); }
@@ -1247,6 +1325,13 @@ struct App {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kMenuDesk, L"Back to my desk");
     AppendMenuW(m, MF_STRING, kMenuCustomise, L"Customise my look...");
+    if (mover_on()) {
+      HMENU waym = CreatePopupMenu();
+      const MoveWay ways[3] = {MoveWay::Basic, MoveWay::Skate, MoveWay::Triple};
+      for (int i = 0; i < 3; ++i)
+        AppendMenuW(waym, MF_STRING | (mover.way() == ways[i] ? MF_CHECKED : 0), kMenuWayBasic + UINT(i), way_name(ways[i]));
+      AppendMenuW(m, MF_POPUP, (UINT_PTR)waym, L"How I move");
+    }
     if (!room.panels.empty()) AppendMenuW(m, MF_STRING, kMenuTidy, L"Tidy my screens round me");
     if (!vr) AppendMenuW(m, MF_STRING, kMenuMind, L"Mind space\tHome");
     HMENU around = CreatePopupMenu();
@@ -1309,6 +1394,12 @@ struct App {
     else if (cmd == kMenuLiveOff) set_live_mode(LiveMode::Off);
     else if (cmd == kMenuDesk) back_to_desk();
     else if (cmd == kMenuCustomise) open_customise();
+    else if (cmd >= kMenuWayBasic && cmd <= kMenuWayTriple) {
+      MoveWay w = cmd == kMenuWaySkate ? MoveWay::Skate : cmd == kMenuWayTriple ? MoveWay::Triple : MoveWay::Basic;
+      mover.set_way(w);
+      toast = narrow(way_name(w));
+      toast_until = now_ms() + 2500;
+    }
     else if (cmd == kMenuTidy) tidy_round_me();
     else if (cmd == kMenuMind) toggle_mind();
     else if (shops && cmd >= kMenuShopHere && cmd - kMenuShopHere < shops->shops().size()) {
@@ -2430,7 +2521,7 @@ struct App {
     if (vr) return vr_frame();
     if (mind.on()) return mind_frame();
     if (headless) {  // only agents' requests and their pictures
-      move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, 1 / 60.f, !third_person, room.camera.pos);
+      move_body(milk_feet(), room.camera.yaw, 1 / 60.f, !third_person, room.camera.pos);
       web_frame();
       update_windows();
       agents_frame();
@@ -2441,11 +2532,11 @@ struct App {
     double t_now = now_ms();
     float dt = last_frame_ms > 0 ? float(std::min(100.0, t_now - last_frame_ms) / 1000.0) : 0.0f;
     last_frame_ms = t_now;
-    move_body(room.camera.pos + Vec3{0, floor_here(), 0}, room.camera.yaw, dt, !third_person, room.camera.pos);
+    move_body(milk_feet(), room.camera.yaw, dt, !third_person, room.camera.pos);
     watch_look();
     files.poll(now_ms());
     if (layout_waiting) layout_changed();
-    if (walk_to) {  // gliding to a spot on the floor
+    if (walk_to && !mover_on()) {  // gliding to a spot on the floor
       Vec3 d = *walk_to - room.camera.pos;
       d.y = 0;
       float left = length(d);
@@ -2463,7 +2554,8 @@ struct App {
       }
     }
     // The keys, while the room has them (click empty space): WASD or the arrows walk; left and right, or Q and
-    // E, turn; Shift hurries; Space jumps.
+    // E, turn; Shift hurries; Space jumps. On a map, RZ's own movement has them (mover_frame): Shift runs, C or
+    // Ctrl ducks (and slides, going fast), and in mouselook the mouse buttons are your hands.
     if (visible && GetForegroundWindow() == hwnd && !spawn_open) {
       auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
       float ahead = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
@@ -2480,9 +2572,9 @@ struct App {
       p_was_down = p;
       if (home_pressed()) return toggle_mind();
       float speed = key(VK_SHIFT) ? 4.5f : 1.8f;
-      if (ahead != 0 || side != 0) walk_by(ahead * speed * dt, side * speed * dt);
+      if ((ahead != 0 || side != 0) && !mover_on()) walk_by(ahead * speed * dt, side * speed * dt);
       bool space = key(VK_SPACE);
-      if (space && !space_was_down && falling.on_ground) {  // Space: jump (as RZ does: about 1.1 m)
+      if (space && !space_was_down && falling.on_ground && !mover_on()) {  // Space: jump (as RZ does: about 1.1 m)
         falling.vy = Collider::Fall::kJump, falling.on_ground = false;
         walk_to.reset();
         touch();
@@ -2493,7 +2585,8 @@ struct App {
         touch();
       }
     }
-    fall_frame(dt);
+    if (mover_on()) mover_frame(dt);
+    else fall_frame(dt);
     mouselook_frame();
     web_frame();
     update_windows();
@@ -2649,6 +2742,7 @@ struct App {
     if (!have) write_rz_look(narrow(look_file), my_look);  // a new look, rolled: kept, so it's you every time
     look_written = written(look_file);
     body = std::move(s);
+    mover.set_height(my_look.height);
     std::vector<Renderer::BodyRange> ranges;
     for (auto& b : body.batches()) {
       Renderer::BodyRange r;
@@ -2772,7 +2866,8 @@ struct App {
     p.look_pitch = room.camera.pitch;
     p.run = std::clamp((body_speed - 2.2f) / 1.5f, 0.0f, 1.0f);
     p.first_person = first_person;
-    p.on_ground = falling.on_ground;
+    p.on_ground = mover_on() ? mover.on_ground() : falling.on_ground;
+    p.ducked = mover_on() && mover.ducked();
     p.dt = dt > 0 ? dt : 1 / 60.f;
     if (!collider.empty())
       p.ground = [this](float x, float z, float y) {
@@ -2783,13 +2878,13 @@ struct App {
     if (first_person && eye) body.see_from(*eye, room.camera.pitch);
     renderer.update_body(0, body.vertices());
     renderer.show_body(0, true);
-    int steps = body.footsteps();
-    if (steps > 0 && !headless) {
-      StepKind k = collider.empty() ? StepKind::Concrete : collider.floor_kind(feet.x, feet.z, feet.y + 0.5f, 1.5f);
-      auto& set = steps_of[int(k)].empty() ? steps_of[0] : steps_of[int(k)];
-      if (!set.empty())
-        PlaySoundA(set[step_turn++ % set.size()].data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-    }
+    if (body.footsteps() > 0) play_step(feet);
+  }
+  void play_step(Vec3 feet) {
+    if (headless) return;
+    StepKind k = collider.empty() ? StepKind::Concrete : collider.floor_kind(feet.x, feet.z, feet.y + 0.5f, 1.5f);
+    auto& set = steps_of[int(k)].empty() ? steps_of[0] : steps_of[int(k)];
+    if (!set.empty()) PlaySoundA(set[step_turn++ % set.size()].data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
   }
   // Where the picture is seen from: your eyes, or a little behind and above you.
   // A WAV's samples scaled down (PlaySound has no volume of its own). 8- and 16-bit PCM; others are left be.

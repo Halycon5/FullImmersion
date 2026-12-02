@@ -10,3 +10,5 @@
   see `src/rz/VENDORED.md`). It finds RZ's folder via FI_RZ_ROOT, `%APPDATA%\FullImmersion\rz_root.txt`, or
   `E:\RZ Engine Optimized`, and wears the look in RZ's newest rz-settings.txt. `sophont_check` (FI_RZ_AVATAR=<its
   avatars\rzcore>) loads, walks and skins one without a GPU.
+- On a map you move as RZ Engine's player does: `src/core/mover.h` runs RZ's `move_player` (vendored, `src/rz/game`)
+  over the map's triangles, each a thin brush. Keep its numbers RZ's: a change to how it feels belongs in RZ.

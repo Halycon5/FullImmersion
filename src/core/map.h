@@ -44,6 +44,8 @@ class Collider {
  public:
   void build(const Scene& s);
   bool empty() const { return tris_.empty(); }
+  size_t triangle_count() const { return tris_.size(); }
+  void triangle(size_t i, Vec3& a, Vec3& b, Vec3& c) const { a = tris_[i].a, b = tris_[i].b, c = tris_[i].c; }
   // The highest floor at (x, z) no higher than `top`. False if there's none within `depth` below it.
   bool ground(float x, float z, float top, float depth, float& y) const;
   StepKind floor_kind(float x, float z, float top, float depth) const;  // what that floor is made of
