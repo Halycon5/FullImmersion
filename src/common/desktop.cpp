@@ -93,9 +93,13 @@ std::wstring widen(std::string_view s) {
 winrt::com_ptr<ID3D11Device> make_device(IDXGIAdapter* adapter) {
   D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
   winrt::com_ptr<ID3D11Device> dev;
-  winrt::check_hresult(D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                         D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, dev.put(),
-                                         nullptr, nullptr));
+  // Video support too, so Media Foundation can play into our textures (the gallery's videos); without it if the
+  // card won't have it.
+  auto type = adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
+  if (FAILED(D3D11CreateDevice(adapter, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                               levels, 2, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr)))
+    winrt::check_hresult(D3D11CreateDevice(adapter, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
+                                           D3D11_SDK_VERSION, dev.put(), nullptr, nullptr));
   if (auto mt = dev.try_as<ID3D10Multithread>()) mt->SetMultithreadProtected(TRUE);
   return dev;
 }

@@ -50,6 +50,25 @@ browser, Close. Panels keep their page in the layout and open again next time. A
 `POST /artifact {url}` (`room_artifact` over MCP; claude.ai links only). The pages' windows sit off the side of the
 desktop and off the taskbar, and Chromium is told not to stop drawing them while covered.
 
+**The gallery: Hydrus on your walls** (`src/app/gallery.h`): spawn menu, **Gallery**, **Browse Hydrus**. A board
+comes up with your feeds down its side: your inbox (where subscriptions' new files land), the last day's
+imports, the archive, everything, a shuffle, your own searches, and every page open in Hydrus (subscription
+and downloader pages among them, marked ▤). Scroll the thumbnails; type tags (`fox, white fur`) and Enter to
+search. Click one and it comes to your hand; click again to put it down. Pushed against a wall it hangs flat on
+it, against a table it lies on it, and it stays there, in `%APPDATA%\FullImmersion\gallery.json` (in the map's
+own metres, so it's there next time whichever way the desk faces). Stills show as they are, gifs play, videos
+loop silently. Drag a picture (or its handle) to move it, scroll on it to resize, right-click it for Bigger,
+Smaller, Sound (videos), Show it in Hydrus (opens a page there with just that file) and Take it down. Hung
+pictures show and carry in the headset too; the browser is on the monitor for now, like the spawn menu.
+
+The first time, **Connect to Hydrus**: in Hydrus open *services > review services > client api > add > from api
+request*, click Connect, and approve "FullImmersion" there (it asks for *search for and fetch files* and *manage
+pages*). The key is kept in `%APPDATA%\FullImmersion\hydrus.json`, with the API's address and any searches of
+your own as feeds (`{"name": "Foxes", "tags": ["species:fox", "system:archive"]}`; spawn menu, **Edit my feeds**).
+Hydrus is only ever asked over its Client API on this PC; nothing in it changes except a page opened when you
+ask to show a file there. `FullImmersion --headless 40 --gallery-pictures <prefix>` (with `FI_DATA_DIR` set to a
+test folder) writes the browser and a few hung files as PNGs, for checking it unseen.
+
 **M3, agents in the room** (any mode): agents come in through a door on `127.0.0.1` (port 7717 up; port and a
 fresh token in `%APPDATA%\FullImmersion\agent_door.json` each time the room starts). They can read the scene,
 pin, move, unpin and arrange panels, leave notes, say what they're doing, and get a PNG of the room. They show as
