@@ -68,6 +68,7 @@ class Player {
   std::vector<uint32_t> px_;
   int pw_ = 0, ph_ = 0;
   uint64_t serial_ = 0;
+  int64_t count_ = 0;  // the playlist's length, as last told
   std::atomic<bool> stop_{false};
   std::condition_variable wake_;
   std::mutex wake_mu_;

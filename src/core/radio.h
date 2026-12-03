@@ -8,13 +8,14 @@
 // %APPDATA%\FullImmersion\radio\radio.json:
 //
 //   {"music": [{"name": "My likes", "play": ["liked-music"]},
-//              {"name": "Breakcore & friends", "play": ["search:femtanyl", "search:lapfox trax"]}, ...],
+//              {"name": "Femtanyl & friends", "play": ["mix:DmosSTWbp1M", "search:sewerslvt"]}, ...],
 //    "video": [{"name": "For me", "play": ["recommended"]}, ...]}
 //
 // What a station plays (one or more, mixed): a YouTube or YouTube Music link (a playlist, a channel, a video), or
 //   liked-music, supermix                      her YouTube Music likes and her supermix (signed in)
 //   recommended, subscriptions, watch-later, liked-videos, history   her YouTube (signed in)
-//   search:<words>                             the top results for the words
+//   mix:<video id>                             YouTube's radio from that song or video: more like it
+//   search:<words>                             the top results for the words (music: YouTube Music's songs)
 //   new:<words>                                the newest uploads for the words
 #pragma once
 #include "core/room.h"
@@ -48,7 +49,7 @@ std::string stations_to_json(const RadioStations& s);
 bool needs_sign_in(const std::string& play);
 bool needs_sign_in(const RadioStation& s);  // all of its lines do: nothing to play without
 // What the player is given for a line: a link, or "ytdl://..." for what only yt-dlp knows ("ytdl://:ytrec",
-// "ytdl://ytsearch25:femtanyl"). Empty: a line it doesn't understand.
+// "ytdl://ytsearch20:rimworld"). Empty: a line it doesn't understand.
 std::string play_url(const std::string& play, RadioKind kind);
 // The lines of a station the radio can play now (signed in or not), as play_url()s, in order.
 std::vector<std::string> station_urls(const RadioStation& s, RadioKind kind, bool signed_in);

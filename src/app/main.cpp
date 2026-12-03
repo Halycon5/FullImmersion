@@ -3271,6 +3271,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
   }
   bool start_in_mind = false;
+  bool start_radios[kRadioCount] = {false, false};
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   for (int i = 1; i < argc; ++i) {
@@ -3285,6 +3286,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
       app.quit_at = now_ms() + secs * 1000;
     } else if (a == L"--spawn-pictures" && i + 1 < argc) {  // each page of the spawn menu as <prefix>N.png
       app.spawn_pictures = narrow(argv[++i]);
+    } else if (a == L"--radio" && i + 1 < argc) {  // --radio music|video|both: switched on from the start
+      std::wstring w = argv[++i];
+      for (int k = 0; k < kRadioCount; ++k)
+        if (w == L"both" || w == (k ? L"video" : L"music")) start_radios[k] = true;
     } else if (a == L"--third-person") {
       app.third_person = true;
     } else if (a == L"--mind") {  // start in the mind space
@@ -3392,6 +3397,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   else reattach(app.room.panels, app.open_windows());
   app.open_door(dir);
   app.mind.log = [](const std::string& s) { logf("%s", s.c_str()); };
+  for (int k = 0; k < kRadioCount; ++k)
+    if (start_radios[k] && app.radios) app.radios->switch_on(k, true);
   app.mind.read_only = app.headless;  // a look round for an agent changes nothing of yours
   app.mind.init(dir);
   if (start_in_mind && !app.vr) app.toggle_mind();

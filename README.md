@@ -96,9 +96,9 @@ them itself with libmpv, and yt-dlp finds the streams. `tools\get_radio_parts.ps
 `%APPDATA%\FullImmersion\radio\`. Sign in once from the spawn menu's **Radio**, **Sign in to YouTube** (a page in
 the room); the sign-in is kept for yt-dlp in that folder's `cookies.txt`. Until then they play stations made from
 searches. The stations are yours to change in `radio.json` (the spawn menu's **Edit the stations**): a station
-plays YouTube links, `search:<words>`, `new:<words>`, or `liked-music`, `supermix`, `recommended`,
+plays YouTube links, `mix:<video id>` (YouTube's own radio from that song), `search:<words>`, `new:<words>`, or `liked-music`, `supermix`, `recommended`,
 `subscriptions`, `watch-later`, `liked-videos`, `history`. They're carried by the handle under them like the TV,
-and where they stand, their stations and volumes are kept in `radio.txt`.
+and where they stand, their stations and volumes are kept in `radio.txt`. `--radio music` (or `video`, or `both`) starts with them on.
 
 **Live editing**: no restart for a change. FullImmersion runs from a copy of itself (in
 `%LOCALAPPDATA%\FullImmersion\run`), so the exe you started can be rebuilt while you're in the room; once the new

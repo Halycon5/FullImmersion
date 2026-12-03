@@ -21,8 +21,12 @@ static void test_lines() {
   CHECK(play_url("liked-music", RadioKind::Music) == "https://music.youtube.com/playlist?list=LM");
   CHECK(play_url(" Recommended ", RadioKind::Video) == "ytdl://:ytrec");
   CHECK(play_url("subscriptions", RadioKind::Video) == "ytdl://:ytsubs");
-  CHECK(play_url("search:femtanyl", RadioKind::Music) == "ytdl://ytsearch20:femtanyl");
-  CHECK(play_url("new: rimworld ", RadioKind::Video) == "ytdl://ytsearchdate20:rimworld");
+  CHECK(play_url("search:green day", RadioKind::Music) == "https://music.youtube.com/search?q=green%20day#songs");
+  CHECK(play_url("search:rimworld", RadioKind::Video) == "ytdl://ytsearch20:rimworld");
+  CHECK(play_url("new: d&d 5e ", RadioKind::Video) ==
+        "https://www.youtube.com/results?search_query=d%26d%205e&sp=CAI%253D");
+  CHECK(play_url("mix:DmosSTWbp1M", RadioKind::Music) == "https://www.youtube.com/watch?v=DmosSTWbp1M&list=RDDmosSTWbp1M");
+  CHECK(play_url("mix:not an id", RadioKind::Music).empty() && play_url("mix:abc", RadioKind::Music).empty());
   CHECK(play_url("search:", RadioKind::Music).empty());
   CHECK(play_url("https://www.youtube.com/playlist?list=PL123", RadioKind::Video) ==
         "https://www.youtube.com/playlist?list=PL123");

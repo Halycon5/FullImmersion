@@ -199,12 +199,14 @@ Player::Player(const MpvLib& lib, bool video, const std::wstring& ytdl, const st
     opt("vid", "no");
     opt("ytdl-format", "bestaudio/best");
   }
-  if (!ytdl.empty()) opt("script-opts-append", "ytdl_hook-ytdl_path=" + narrow(ytdl));
-  if (!cookies.empty() && file_exists(cookies)) opt("ytdl-raw-options-append", "cookies=" + narrow(cookies));
-  opt("ytdl-raw-options-append", "playlist-random=");
+  // (Key=value lists, whole: the "-append" forms are the command line's only.)
+  if (!ytdl.empty()) opt("script-opts", "ytdl_hook-ytdl_path=" + narrow(ytdl));
+  // A playlist link plays the list (a mix's too), its first hundred: YouTube's mixes and searches go on and on.
+  std::string raw = "yes-playlist=,playlist-end=100";
+  if (!cookies.empty() && file_exists(cookies)) raw += ",cookies=" + narrow(cookies);
   // YouTube needs yt-dlp to run its JavaScript: Deno is found by itself; Node only when asked for.
-  if (!find_part(L"", L"deno.exe").size() && find_part(L"", L"node.exe").size())
-    opt("ytdl-raw-options-append", "js-runtimes=node");
+  if (find_part(L"", L"deno.exe").empty() && !find_part(L"", L"node.exe").empty()) raw += ",js-runtimes=node";
+  opt("ytdl-raw-options", raw);
 
   if (lib_.initialize(mpv_) < 0) {
     log_("radio: libmpv wouldn't start");
@@ -221,6 +223,7 @@ Player::Player(const MpvLib& lib, bool video, const std::wstring& ytdl, const st
   lib_.observe_property(mpv_, id++, "pause", mpv::kFlag);
   lib_.observe_property(mpv_, id++, "idle-active", mpv::kFlag);
   lib_.observe_property(mpv_, id++, "paused-for-cache", mpv::kFlag);
+  lib_.observe_property(mpv_, id++, "playlist-count", mpv::kInt64);
   if (video_) {
     lib_.observe_property(mpv_, id++, "dwidth", mpv::kInt64);
     lib_.observe_property(mpv_, id++, "dheight", mpv::kInt64);
@@ -323,7 +326,15 @@ void Player::events() {
         else if (name == "pause") st_.paused = has && *static_cast<int*>(p->data);
         else if (name == "idle-active") st_.idle = has && *static_cast<int*>(p->data);
         else if (name == "paused-for-cache") st_.loading = has && *static_cast<int*>(p->data);
-        else if (name == "dwidth") st_.width = has ? int(*static_cast<int64_t*>(p->data)) : 0;
+        else if (name == "playlist-count") {
+          // A station's line just became its songs: mixed in with the rest (the one playing stays).
+          int64_t n = has ? *static_cast<int64_t*>(p->data) : 0;
+          if (n > count_ + 1) {
+            const char* shuffle[] = {"playlist-shuffle", nullptr};
+            lib_.command_async(mpv_, 0, shuffle);
+          }
+          count_ = n;
+        } else if (name == "dwidth") st_.width = has ? int(*static_cast<int64_t*>(p->data)) : 0;
         else if (name == "dheight") st_.height = has ? int(*static_cast<int64_t*>(p->data)) : 0;
         break;
       }

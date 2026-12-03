@@ -69,6 +69,21 @@ bool read_list(const json::Value* v, std::vector<RadioStation>& out, const char*
   return true;
 }
 
+// Words for a link's query: letters and digits as they are, the rest %XX (UTF-8 bytes).
+std::string query_words(const std::string& w) {
+  std::string out;
+  const char* hex = "0123456789ABCDEF";
+  for (unsigned char c : w) {
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out += char(c);
+    else if (c == ' ') out += "%20";
+    else out += '%', out += hex[c >> 4], out += hex[c & 15];
+  }
+  return out;
+}
+bool video_id(const std::string& id) {
+  return id.size() == 11 && std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; });
+}
+
 bool host_ends(const std::string& host, const std::string& domain) {
   return host == domain || (host.size() > domain.size() && host.compare(host.size() - domain.size(), domain.size(), domain) == 0 &&
                             host[host.size() - domain.size() - 1] == '.');
@@ -81,9 +96,11 @@ RadioStations default_stations() {
   s.music = {
       {"My likes", {"liked-music"}},
       {"My supermix", {"supermix"}},
-      {"Breakcore & friends", {"search:femtanyl", "search:lapfox trax", "search:halley labs", "search:breakcore"}},
-      {"Hyperpop", {"search:hyperpop", "search:digicore"}},
-      {"Punk rock", {"search:green day", "search:pop punk"}},
+      // YouTube's own radio from a song: what plays next is like it. (Searching for "femtanyl" finds fentanyl.)
+      {"Femtanyl & friends", {"mix:DmosSTWbp1M", "mix:5pXmU9bdyrw"}},  // ALL THE TIME; Sewerslvt, Pretty Cvnt
+      {"LAPFOX & Halley Labs", {"mix:H85vAfi_Kho", "mix:j9X-8cli1HM"}},  // I Still See Your Face...; LAB RAT
+      {"Hyperpop", {"mix:VTgJWG-z0qg"}},                                 // 100 gecs, money machine
+      {"Green Day", {"mix:gS86jipcKzw"}},                                // Basket Case
   };
   s.video = {
       {"For me", {"recommended"}},
@@ -130,15 +147,25 @@ bool needs_sign_in(const RadioStation& s) {
   return !s.play.empty() && std::all_of(s.play.begin(), s.play.end(), [](auto& p) { return needs_sign_in(p); });
 }
 
-std::string play_url(const std::string& play, RadioKind) {
+std::string play_url(const std::string& play, RadioKind kind) {
   std::string p = trim(play);
   if (p.empty()) return {};
   std::string l = lower(p);
   for (auto& o : kOwn)
     if (l == o.word) return o.url;
   auto words = [&](size_t from) { return trim(p.substr(from)); };
-  if (starts(p, "search:")) return words(7).empty() ? std::string() : "ytdl://ytsearch20:" + words(7);
-  if (starts(p, "new:")) return words(4).empty() ? std::string() : "ytdl://ytsearchdate20:" + words(4);
+  if (starts(p, "mix:")) {
+    std::string id = words(4);
+    return video_id(id) ? "https://www.youtube.com/watch?v=" + id + "&list=RD" + id : std::string();
+  }
+  if (starts(p, "search:")) {
+    if (words(7).empty()) return {};
+    if (kind == RadioKind::Music) return "https://music.youtube.com/search?q=" + query_words(words(7)) + "#songs";
+    return "ytdl://ytsearch20:" + words(7);
+  }
+  if (starts(p, "new:"))  // the search, newest first (sp: YouTube's "upload date" sort)
+    return words(4).empty() ? std::string()
+                            : "https://www.youtube.com/results?search_query=" + query_words(words(4)) + "&sp=CAI%253D";
   if (starts(p, "https://") || starts(p, "http://") || starts(p, "ytdl://")) {
     if (std::any_of(p.begin(), p.end(), [](unsigned char c) { return c <= ' '; }) && !starts(p, "ytdl://")) return {};
     return p;
