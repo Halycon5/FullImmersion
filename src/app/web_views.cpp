@@ -14,7 +14,7 @@ namespace fi {
 namespace {
 
 constexpr UINT kOpen = WM_APP + 1, kNavigate = WM_APP + 2, kReload = WM_APP + 3, kBack = WM_APP + 4,
-               kResize = WM_APP + 5, kClose = WM_APP + 6;
+               kResize = WM_APP + 5, kClose = WM_APP + 6, kCookies = WM_APP + 7;
 // Chromium stops drawing a window it thinks is covered or hidden; behind the room, every page would freeze.
 constexpr const wchar_t* kBrowserArgs =
     L"--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows "
@@ -204,6 +204,37 @@ LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (SUCCEEDED(h->view->get_CanGoBack(&can)) && can) h->view->GoBack();
       }
       return 0;
+    case kCookies: {
+      ComPtr<ICoreWebView2_2> v2;
+      ComPtr<ICoreWebView2CookieManager> jar;
+      if (!h || !h->view || FAILED(h->view.As(&v2)) || FAILED(v2->get_CookieManager(&jar))) return 0;
+      jar->GetCookies(
+          L"", Callback<ICoreWebView2GetCookiesCompletedHandler>([hwnd](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+                 if (FAILED(hr) || !list) return S_OK;
+                 WebViews::Event e{WebViews::Event::Kind::Cookies, hwnd, ""};
+                 UINT n = 0;
+                 list->get_Count(&n);
+                 for (UINT i = 0; i < n; ++i) {
+                   ComPtr<ICoreWebView2Cookie> c;
+                   if (FAILED(list->GetValueAtIndex(i, &c)) || !c) continue;
+                   WebCookie w;
+                   LPWSTR str = nullptr;
+                   if (SUCCEEDED(c->get_Name(&str)) && str) w.name = utf8(str), CoTaskMemFree(str), str = nullptr;
+                   if (SUCCEEDED(c->get_Value(&str)) && str) w.value = utf8(str), CoTaskMemFree(str), str = nullptr;
+                   if (SUCCEEDED(c->get_Domain(&str)) && str) w.domain = utf8(str), CoTaskMemFree(str), str = nullptr;
+                   if (SUCCEEDED(c->get_Path(&str)) && str) w.path = utf8(str), CoTaskMemFree(str), str = nullptr;
+                   BOOL b = FALSE;
+                   if (SUCCEEDED(c->get_IsSecure(&b))) w.secure = b;
+                   if (SUCCEEDED(c->get_IsSession(&b))) w.session = b;
+                   double exp = 0;
+                   if (SUCCEEDED(c->get_Expires(&exp))) w.expires = exp;
+                   e.cookies.push_back(std::move(w));
+                 }
+                 t_->s->push(std::move(e));
+                 return S_OK;
+               }).Get());
+      return 0;
+    }
     case kResize:
       SetWindowPos(hwnd, nullptr, 0, 0, int(wp), int(lp), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
       return 0;
@@ -390,6 +421,9 @@ void WebViews::back(HWND window) {
 }
 void WebViews::resize(HWND window, int w, int h) {
   if (owns(window)) PostMessageW(window, kResize, WPARAM(w), LPARAM(h));
+}
+void WebViews::cookies(HWND window) {
+  if (owns(window)) PostMessageW(window, kCookies, 0, 0);
 }
 void WebViews::close(HWND window) {
   if (owns(window)) PostMessageW(window, kClose, 0, 0);

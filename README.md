@@ -87,6 +87,19 @@ against a wall, a table or a ceiling it lies flat on it. Let go and it stays the
 `tv.txt`, boards in the boards folder's `places.json`, shops in `shops.json`). The spawn menu's **Room**, **Tidy my
 screens**, puts every window panel in neat rows ahead of you.
 
+**The radios** (any mode): two radios stand beside the desk, music on the left, videos on the right. Click one
+(or the trigger) and it comes on; click its power button to switch it off. The other buttons: the next station,
+the song or video before, play/pause, the next one. The wheel on a radio is its volume. The music radio plays your
+YouTube Music (your likes, your supermix); the video radio plays your YouTube (what it recommends you, your
+subscriptions, watch later) on the TV, whose remote then drives it. Nothing runs in a browser: FullImmersion plays
+them itself with libmpv, and yt-dlp finds the streams. `tools\get_radio_parts.ps1` puts both in
+`%APPDATA%\FullImmersion\radio\`. Sign in once from the spawn menu's **Radio**, **Sign in to YouTube** (a page in
+the room); the sign-in is kept for yt-dlp in that folder's `cookies.txt`. Until then they play stations made from
+searches. The stations are yours to change in `radio.json` (the spawn menu's **Edit the stations**): a station
+plays YouTube links, `search:<words>`, `new:<words>`, or `liked-music`, `supermix`, `recommended`,
+`subscriptions`, `watch-later`, `liked-videos`, `history`. They're carried by the handle under them like the TV,
+and where they stand, their stations and volumes are kept in `radio.txt`.
+
 **Live editing**: no restart for a change. FullImmersion runs from a copy of itself (in
 `%LOCALAPPDATA%\FullImmersion\run`), so the exe you started can be rebuilt while you're in the room; once the new
 one is written, it starts by itself, where you stood (third person, zoom and the room hidden or shown, too), and the

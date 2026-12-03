@@ -9,6 +9,7 @@
 #include "core/tv.h"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace fi {
@@ -39,6 +40,18 @@ class Tv {
   // what's on the TV or else whatever plays (music too). Click it with the mouse or a controller from anywhere.
   bool click(const Ray& r);   // true if the ray is on the remote (and a button there was pressed)
   void hover(const Ray* r);   // lights the button the pointer is on; null: none
+
+  // Our own video (the video radio, src/app/radio.h) instead of what plays on the PC: given every frame it's on
+  // (nullopt: it's off), before update(). The remote then drives it, through `send`.
+  struct Own {
+    ID3D11ShaderResourceView* picture = nullptr;  // sRGB; null: nothing to show yet (a dark screen)
+    float aspect = 9.0f / 16;                     // height / width
+    MediaSession now;                             // what plays, as Windows would say it
+    double read_at = 0;                           // when now.position was read
+    std::function<void(MediaCommand, double)> send;
+  };
+  void show_own(std::optional<Own> own) { own_ = std::move(own); }
+  bool showing_own() const { return own_.has_value(); }
 
  private:
   void watch(HWND w);
@@ -80,6 +93,7 @@ class Tv {
   winrt::com_ptr<ID3D11Texture2D> remote_tex_;
   winrt::com_ptr<ID3D11ShaderResourceView> remote_srv_;
   std::string remote_drawn_;    // what its picture shows now
+  std::optional<Own> own_;
 };
 
 }  // namespace fi
