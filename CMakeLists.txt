@@ -11,7 +11,7 @@ add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.c
             src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp src/core/things.cpp
             src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp
             src/core/tasks.cpp src/core/crowd.cpp src/core/hot.cpp src/core/nav.cpp src/core/artifacts.cpp src/core/mind.cpp
-            src/core/spawn.cpp src/core/mover.cpp src/core/hydrus.cpp)
+            src/core/spawn.cpp src/core/mover.cpp src/core/hydrus.cpp src/core/radio.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_board_tests tests/test_boards.cpp)
@@ -63,6 +63,9 @@ endif()
 add_executable(fi_tv_tests tests/test_tv.cpp)
 target_link_libraries(fi_tv_tests PRIVATE fi_core)
 add_test(NAME tv COMMAND fi_tv_tests)
+add_executable(fi_radio_tests tests/test_radio.cpp)
+target_link_libraries(fi_radio_tests PRIVATE fi_core)
+add_test(NAME radio COMMAND fi_radio_tests)
 add_executable(fi_artifact_tests tests/test_artifacts.cpp)
 target_link_libraries(fi_artifact_tests PRIVATE fi_core)
 add_test(NAME artifacts COMMAND fi_artifact_tests)
@@ -117,6 +120,7 @@ add_executable(FullImmersion WIN32
   src/app/shops_app.cpp
   src/app/launch.cpp
   src/app/things_app.cpp
+  src/app/radio.cpp
   src/app/boards_view.cpp
   src/app/tv.cpp
   src/app/live_edit.cpp
