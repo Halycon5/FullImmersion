@@ -11,7 +11,7 @@ add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.c
             src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp src/core/things.cpp
             src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp
             src/core/tasks.cpp src/core/crowd.cpp src/core/hot.cpp src/core/nav.cpp src/core/artifacts.cpp src/core/mind.cpp
-            src/core/spawn.cpp src/core/mover.cpp)
+            src/core/spawn.cpp src/core/mover.cpp src/core/hydrus.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
 add_executable(fi_board_tests tests/test_boards.cpp)
@@ -66,6 +66,9 @@ add_test(NAME tv COMMAND fi_tv_tests)
 add_executable(fi_artifact_tests tests/test_artifacts.cpp)
 target_link_libraries(fi_artifact_tests PRIVATE fi_core)
 add_test(NAME artifacts COMMAND fi_artifact_tests)
+add_executable(fi_hydrus_tests tests/test_hydrus.cpp)
+target_link_libraries(fi_hydrus_tests PRIVATE fi_core)
+add_test(NAME hydrus COMMAND fi_hydrus_tests)
 
 if(NOT WIN32)
   message(STATUS "Not Windows: building the core and its tests only.")
@@ -121,9 +124,10 @@ add_executable(FullImmersion WIN32
   src/app/npcs.cpp src/app/npc_looks.cpp
   src/app/customise.cpp
   src/app/web_views.cpp
-  src/app/mind_view.cpp)
+  src/app/mind_view.cpp
+  src/app/gallery.cpp)
 target_link_libraries(FullImmersion PRIVATE fi_core fi_common openxr_loader d3dcompiler shell32 ole32 ws2_32 bcrypt winmm
-                      windowscodecs comdlg32 version "${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib")
+                      windowscodecs comdlg32 version winhttp mfplat mfuuid "${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib")
 target_include_directories(FullImmersion PRIVATE "${webview2_SOURCE_DIR}/build/native/include")
 
 # The room end to end with simulated hands (moves the real cursor: run it while nobody's at the PC).

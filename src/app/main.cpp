@@ -38,6 +38,7 @@
 #include "app/boards_view.h"
 #include "app/cards.h"
 #include "app/customise.h"
+#include "app/gallery.h"
 #include "app/live_overlay.h"
 #include "app/mind_view.h"
 #include "common/capture_watch.h"
@@ -110,6 +111,8 @@ constexpr PageSize kPageSizes[] = {{1024, 768, L"Small page (1024 x 768)"},
 constexpr UINT kMenuShopEdit = 1990, kMenuShopScripts = 1991, kMenuShopHere = 2000;  // + the shop
 constexpr UINT kMenuThingAdd = 2500, kMenuThingEdit = 2501, kMenuThingOpen = 2510, kMenuThingFace = 2511,
                kMenuThingBigger = 2512, kMenuThingSmaller = 2513, kMenuThingRemove = 2514;
+constexpr UINT kMenuPicBigger = 2600, kMenuPicSmaller = 2601, kMenuPicSound = 2602, kMenuPicHydrus = 2603,
+               kMenuPicRemove = 2605;
 constexpr UINT kMenuSpotBase = 3000, kMenuSpotEntrance = 3090, kMenuSpotRemove = 3091, kMenuSpotShow = 3092;
 
 std::wstring data_dir() {
@@ -203,9 +206,9 @@ struct App {
   // The things standing in the city that you can carry too (the TV, the boards, the shops' boards): each by a
   // handle under it, as a panel is. Gathered each frame from their owners, who move them and keep where.
   struct Movable {
-    enum class Kind { Tv, Board, Shop, Thing } kind = Kind::Tv;
+    enum class Kind { Tv, Board, Shop, Thing, Picture } kind = Kind::Tv;
     std::string id;  // a board's
-    int index = -1;  // a shop's
+    int index = -1;  // a shop's (a thing's, a picture's)
     Panel panel;
   };
   std::vector<Movable> movables;
@@ -257,6 +260,11 @@ struct App {
   Vec3 body_vel;
   bool third_person = false, v_was_down = false;
   std::string spawn_pictures;  // --spawn-pictures <prefix>: the menu's pages written as PNGs at start (headless)
+  // --gallery-pictures <prefix> (headless): the gallery's browser as <prefix>browser.png once Hydrus has answered,
+  // then its first few files hung in front of you and the room as <prefix>room.png (for checking it unseen).
+  std::string gallery_pictures;
+  int gallery_step = 0;
+  double gallery_step_at = 0;
   bool mouselook = false;
   float follow = 2.4f;  // how far behind you the camera is, in third person (the wheel, on nothing)  // Num-: the cursor is locked away and the mouse turns your head
   Vec3 last_feet;
@@ -301,6 +309,10 @@ struct App {
   // --- shops ---
   std::unique_ptr<ShopFront> shops;
   std::unique_ptr<ThingFront> things;  // programs and scripts as cases in the world
+  // The gallery: Hydrus's feeds on a board in front of you, and what you hung from them (src/app/gallery.h).
+  std::unique_ptr<Gallery> gallery;
+  Panel gallery_board;
+  GalleryBrowser::Hit gallery_hover;
   int press_thing = -1;                // Drag::Press: the thing pressed on
   bool map_on = false;  // RP_City8 is loaded, placed round the desk like this
   Vec3 map_spawn;
@@ -756,6 +768,10 @@ struct App {
       spawn_mouse(msg, wp, local);
       return;
     }
+    if (gallery_open() && drag == Drag::None) {
+      gallery_mouse(msg, wp, local);
+      return;
+    }
     if (drag == Drag::Press) {  // on a thing: a click opens it, a drag carries it
       if (msg == WM_MOUSEMOVE && (std::abs(local.x - drag_from.x) > 5 || std::abs(local.y - drag_from.y) > 5)) {
         int mi = movable_of_thing(press_thing);
@@ -866,6 +882,31 @@ struct App {
         hit.reset();
       }
     }
+    if (auto pic = picture_at(local); pic && (!hit || pic->second < hit->t)) {  // a picture you hung
+      auto s = shop_at(local);
+      if (!s || pic->second < s->t) {
+        if (msg == WM_MOUSEMOVE && pass->target() && GetCapture() == nullptr) pass->close();
+        if (msg == WM_LBUTTONDOWN) {  // taken hold of anywhere on it, to carry
+          gather_movables();
+          if (int k = movable_of_picture(pic->first); k >= 0) {
+            pass->close();
+            SetCapture(hwnd);
+            drag_from = local;
+            start_carry_movable(k, renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+          }
+          return;
+        }
+        if (msg == WM_RBUTTONUP) {
+          picture_menu(pic->first);
+          return;
+        }
+        if (msg == WM_MOUSEWHEEL) {
+          gallery->resize(pic->first, std::pow(1.08f, float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA));
+          return;
+        }
+        return;
+      }
+    }
     if (auto s = shop_at(local); s && (!hit || s->t < hit->t)) {  // a shop's board, in front of any panel
       if (s->row >= 0 && msg == WM_LBUTTONDOWN) {
         pass->close();
@@ -968,6 +1009,7 @@ struct App {
         map_on = false;
         if (shops) shops->place(false, {}, 0, floor);
         if (things) things->place(false, {}, 0, floor);
+        if (gallery) gallery->place(false, {}, 0, floor);
         logf("scene none");
         place_npc_spots(floor);
       }
@@ -987,6 +1029,7 @@ struct App {
     map_on = map;
     if (shops) shops->place(map_on, map_spawn, map_spawn_yaw, floor);
     if (things) things->place(map_on, map_spawn, map_spawn_yaw, floor);
+    if (gallery) gallery->place(map_on, map_spawn, map_spawn_yaw, floor);
     int missing = renderer.set_scene(&scene, asset_dir);
     logf("scene %s: %zu triangles, %zu batches, %zu lights, %d textures missing (from \"%s\")",
          map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
@@ -1219,6 +1262,14 @@ struct App {
     if (things)  // carried by the case itself, not a handle (see Drag::Press)
       for (int k = 0; k < (int)things->things().size(); ++k)
         if (const Panel* p = things->front_panel(k)) movables.push_back({Movable::Kind::Thing, "", k, *p});
+    if (gallery)  // by the handle under it, or the picture itself (see on_mouse)
+      for (int k = 0; k < gallery->count(); ++k)
+        if (const Panel* p = gallery->panel(k)) movables.push_back({Movable::Kind::Picture, "", k, *p});
+  }
+  int movable_of_picture(int k) const {
+    for (int i = 0; i < (int)movables.size(); ++i)
+      if (movables[i].kind == Movable::Kind::Picture && movables[i].index == k) return i;
+    return -1;
   }
   int movable_of_thing(int k) const {
     for (int i = 0; i < (int)movables.size(); ++i)
@@ -1257,6 +1308,7 @@ struct App {
       case Movable::Kind::Board: boards.move_live(m.id, c, o); break;
       case Movable::Kind::Shop: if (shops) shops->move_live(m.index, c, o); break;
       case Movable::Kind::Thing: if (things) things->move_live(m.index, c, o, vr ? head.position : room.camera.pos); break;
+      case Movable::Kind::Picture: if (gallery) gallery->move_live(m.index, c, o); break;
     }
   }
   void let_go_movable(const Movable& m) {
@@ -1265,9 +1317,10 @@ struct App {
       case Movable::Kind::Board: boards.let_go(m.id); break;
       case Movable::Kind::Shop: if (shops) shops->let_go(m.index); break;
       case Movable::Kind::Thing: if (things) things->let_go(m.index); break;
+      case Movable::Kind::Picture: if (gallery) gallery->let_go(m.index); break;
     }
     logf("moved %s", m.kind == Movable::Kind::Tv ? "the TV" : m.kind == Movable::Kind::Board ? m.id.c_str()
-                     : m.kind == Movable::Kind::Shop ? "a shop" : "a thing");
+                     : m.kind == Movable::Kind::Shop ? "a shop" : m.kind == Movable::Kind::Picture ? "a picture" : "a thing");
   }
 
   // A carried panel pushed against a wall, a table or a ceiling lies flat on it; brought up to another panel's
@@ -1502,6 +1555,11 @@ struct App {
         const Thing& th = things->things()[m.index];  // a program's case: its own category
         t.category = "Programs", t.label = th.item.name, t.detail = th.item.note.empty() ? "bring it here" : th.item.note;
         t.icon = th.item.run, t.rgb = th.colour ? th.colour : 0x8a6cff;
+      } else if (m.kind == Movable::Kind::Picture) {
+        if (!gallery || m.index >= gallery->count()) continue;
+        const HungPicture& p = gallery->hung(m.index);
+        t.category = "Gallery", t.label = gallery->label(m.index), t.detail = "bring it here";
+        t.glyph = p.video() ? "\xE2\x96\xB6" : p.gif() ? "GIF" : "P", t.rgb = 0xffaa6e;
       } else if (shops && m.index < (int)shops->shops().size()) {
         const Shop& sh = shops->shops()[m.index];
         t.label = sh.name, t.detail = sh.sign.empty() ? "a shop" : sh.sign, t.rgb = sh.accent;
@@ -1513,6 +1571,20 @@ struct App {
           [this] { pick_thing_file(); });
       add(SpawnTile{"Programs", "Edit the list", "things.json", "{}", "", 0x8a6cff, false}, [this] {
         ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + things->path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+      });
+    }
+    // The gallery: Hydrus's feeds, to hang pictures and videos from.
+    if (gallery) {
+      add(SpawnTile{"Gallery", "Browse Hydrus", "inbox, pages, searches", "H", "", 0xffaa6e, false},
+          [this] { open_gallery(); });
+      if (!gallery->connected())
+        add(SpawnTile{"Gallery", "Connect to Hydrus", "approve it in Hydrus", "+", "", 0xffaa6e, false}, [this] {
+          gallery->connect();
+          open_gallery();
+        });
+      add(SpawnTile{"Gallery", "Edit my feeds", "hydrus.json", "{}", "", 0xffaa6e, false}, [this] {
+        ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + gallery->settings_path() + L"\"").c_str(), nullptr,
+                      SW_SHOWNORMAL);
       });
     }
     // Claude artifacts, as pages in the room.
@@ -1589,6 +1661,39 @@ struct App {
       logf("spawn menu: %s, %zu tiles", spawn.categories[c].c_str(), spawn.shown(spawn_tiles).size());
     }
   }
+  void gallery_check() {
+    if (!gallery) return;
+    double now = now_ms();
+    auto write = [&](const std::string& name, const std::string& png) {
+      std::ofstream f(gallery_pictures + name, std::ios::binary);
+      f << png;
+      logf("gallery check: wrote %s%s", gallery_pictures.c_str(), name.c_str());
+    };
+    if (gallery_step == 0) {
+      gallery->open();
+      gallery_step = 1, gallery_step_at = now + 5000;
+    } else if (gallery_step == 1 && now > gallery_step_at) {
+      gallery->picture({});  // asks for what it shows
+      gallery_step_at = now + 3000, gallery_step = 2;
+    } else if (gallery_step == 2 && now > gallery_step_at) {
+      gallery->picture({});
+      write("browser.png", encode_png(gallery->pixels(), GalleryBrowser::kW, GalleryBrowser::kH));
+      // Its first files hung in a row ahead of you.
+      Vec3 eye = room.camera.pos, ahead = room.camera.look(), right{std::cos(room.camera.yaw), 0, std::sin(room.camera.yaw)};
+      for (int i = 0; i < 4; ++i)
+        if (auto f = gallery->click({GalleryBrowser::Hit::Tile, i}))
+          gallery->hang(*f, eye + ahead * 2.0f + right * (float(i) - 1.5f) * 1.05f, ahead * -1.0f);
+      gallery->close();
+      gallery_step = 3, gallery_step_at = now + 6000;
+    } else if (gallery_step == 3 && now > gallery_step_at) {
+      AgentRequest req;
+      req.method = "GET", req.path = "/look";
+      req.query["fov"] = "90";
+      write("room.png", look(req).body);
+      gallery_step = 4;
+      quit_at = now + 500;
+    }
+  }
   void open_spawn() {
     if (vr || !visible) return;
     set_mouselook(false);
@@ -1603,6 +1708,86 @@ struct App {
     spawn_open = false;
     spawn_hover = {};
     if (spawn_view) spawn_view->forget_icons();
+  }
+  // --- the gallery's browser: a board in front of your eyes, as the spawn menu is ---
+  bool gallery_open() const { return gallery && gallery->is_open(); }
+  void open_gallery() {
+    if (vr || !visible || !gallery) return;
+    set_mouselook(false);
+    pass->close();
+    close_spawn();
+    gallery->open();
+    gallery_hover = {};
+    take_keys();  // for its search
+  }
+  void close_gallery() {
+    if (gallery) gallery->close();
+    gallery_hover = {};
+  }
+  GalleryBrowser::Hit gallery_hit(POINT local, bool* on_it = nullptr) {
+    Room one;
+    one.panels.push_back(gallery_board);
+    auto h = one.pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+    if (on_it) *on_it = h && !h->handle;
+    return h && !h->handle ? gallery->browser().hit(h->u, h->v) : GalleryBrowser::Hit{};
+  }
+  void gallery_mouse(UINT msg, WPARAM wp, POINT local) {
+    bool on = false;
+    auto h = gallery_hit(local, &on);
+    switch (msg) {
+      case WM_MOUSEMOVE: gallery_hover = h; break;
+      case WM_MOUSEWHEEL:
+        gallery->wheel(GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA, h);
+        gallery_hover = gallery_hit(local);
+        break;
+      case WM_RBUTTONUP: close_gallery(); break;
+      case WM_LBUTTONUP:  // (on the way up, so the click that takes a file doesn't also put it down)
+        if (!on || h.kind == GalleryBrowser::Hit::Close) {
+          close_gallery();
+        } else if (auto file = gallery->click(h)) {
+          close_gallery();
+          take_picture(*file);
+        }
+        break;
+      default: break;
+    }
+  }
+  // A file from Hydrus, hung where you are and into your hand, to be put down where you click next.
+  void take_picture(const HydrusFile& f) {
+    Vec3 eye = vr ? head.position : room.camera.pos;
+    Vec3 ahead = room.camera.look();
+    int i = gallery->hang(f, eye + ahead * 2.0f, ahead * -1.0f);
+    gather_movables();
+    int k = movable_of_picture(i);
+    if (k >= 0) hold_movable(k);
+    logf("gallery: took file %lld (%s)", (long long)f.id, f.mime.c_str());
+  }
+  std::optional<std::pair<int, float>> picture_at(POINT local) {
+    if (!gallery) return std::nullopt;
+    return gallery->pick(renderer.ray_through(view_cam(), float(local.x), float(local.y)));
+  }
+  void picture_menu(int k) {
+    if (!gallery || k < 0 || k >= gallery->count()) return;
+    const HungPicture& p = gallery->hung(k);
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(gallery->label(k)).c_str());
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, kMenuPicBigger, L"Bigger\tscroll up on it");
+    AppendMenuW(m, MF_STRING, kMenuPicSmaller, L"Smaller\tscroll down");
+    if (p.video()) AppendMenuW(m, MF_STRING | (p.sound ? MF_CHECKED : 0), kMenuPicSound, L"Sound");
+    AppendMenuW(m, MF_STRING, kMenuPicHydrus, L"Show it in Hydrus");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, kMenuPicRemove, L"Take it down");
+    UINT cmd = track(m);
+    DestroyMenu(m);
+    switch (cmd) {
+      case kMenuPicBigger: gallery->resize(k, 1.25f); break;
+      case kMenuPicSmaller: gallery->resize(k, 0.8f); break;
+      case kMenuPicSound: gallery->toggle_sound(k); break;
+      case kMenuPicHydrus: gallery->show_in_hydrus(k); break;
+      case kMenuPicRemove: gallery->remove(k); break;
+      default: break;
+    }
   }
   SpawnMenu::Hit spawn_hit(POINT local, bool* on_it = nullptr) {
     Room one;
@@ -1638,6 +1823,11 @@ struct App {
     }
   }
   void on_char(wchar_t c) {
+    if (gallery_open()) {  // its search; Esc clears it, then closes; Tab closes
+      if (c == L'\t' || (c == 27 && !gallery->type(c))) close_gallery();
+      else if (c != 27) gallery->type(c);
+      return;
+    }
     if (!spawn_open) {
       if (c == L'\t' && visible && !vr) open_spawn();
       return;
@@ -1859,6 +2049,8 @@ struct App {
     };
     shops->refresh(now_ms());
     shops->place(map_on, map_spawn, map_spawn_yaw, renderer.has_scene() ? scene_floor : floor_here());
+    gallery = std::make_unique<Gallery>(device.get(), dir, [](const std::string& s) { logf("%s", s.c_str()); });
+    gallery->place(map_on, map_spawn, map_spawn_yaw, renderer.has_scene() ? scene_floor : floor_here());
     things = std::make_unique<ThingFront>(device.get(), dir);
     things->open_windows = [this] { return open_windows(); };
     things->pin = [this](const OpenWindow& w) { return headless ? -1 : pin(w); };
@@ -1880,6 +2072,7 @@ struct App {
     double now = now_ms();
     if (shops) shops->tick(now);
     if (things) things->tick(now);
+    if (gallery) gallery->tick(now);
     door.serve([&](const AgentRequest& req) {
       if (req.method == "GET" && req.path == "/look") return look(req);
       if (auto r = mind.handle(req)) return *r;
@@ -1975,6 +2168,7 @@ struct App {
     if (shops) shops->add_draws(draws);
     if (things) things->add_draws(draws);
     if (tv) tv->add_draws(draws);
+    if (gallery) gallery->add_draws(draws);
     // The handles of the things you can carry (just the handle: their pictures are drawn above).
     gather_movables();
     for (int k = 0; k < (int)movables.size(); ++k) {
@@ -2572,6 +2766,7 @@ struct App {
       web_frame();
       update_windows();
       agents_frame();
+      if (!gallery_pictures.empty()) gallery_check();
       if (now_ms() > quit_at) running = false;
       Sleep(15);
       return;
@@ -2690,6 +2885,18 @@ struct App {
       PanelDraw d;
       d.panel = &spawn_board;
       d.picture = spawn_view->picture(spawn, spawn_tiles, spawn_hover);
+      d.bare = true;
+      d.on_top = true;
+      draws.push_back(d);
+    }
+    if (gallery_open()) {  // the gallery's browser, the same way
+      gallery_board = spawn_panel(view_cam(), renderer.height() ? float(renderer.width()) / float(renderer.height()) : 16.f / 9.f);
+      gallery_board.aspect = float(GalleryBrowser::kH) / float(GalleryBrowser::kW);
+      POINT at;
+      if (drag == Drag::None && cursor_in_room(at)) gallery_hover = gallery_hit(at);
+      PanelDraw d;
+      d.panel = &gallery_board;
+      d.picture = gallery->picture(gallery_hover);
       d.bare = true;
       d.on_top = true;
       draws.push_back(d);
@@ -3234,6 +3441,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
       app.quit_at = now_ms() + secs * 1000;
     } else if (a == L"--spawn-pictures" && i + 1 < argc) {  // each page of the spawn menu as <prefix>N.png
       app.spawn_pictures = narrow(argv[++i]);
+    } else if (a == L"--gallery-pictures" && i + 1 < argc) {
+      app.gallery_pictures = narrow(argv[++i]);
     } else if (a == L"--third-person") {
       app.third_person = true;
     } else if (a == L"--mind") {  // start in the mind space
