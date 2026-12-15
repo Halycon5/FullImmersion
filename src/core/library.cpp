@@ -501,9 +501,13 @@ LibraryLayout library_layout(const Library& lib, double now) {
     total += fills[i].c.width + (i + 1 < fills.size() && fills[i + 1].wing != fills[i].wing ? kWingGap : kCaseGap);
   if (fills.size() > 0 && fills.front().wing != fills.back().wing) total += kWingGap - kCaseGap;
   lay.radius = std::max(8.0f, total / (2 * kPi));
-  // Fewer cases than the ring holds: the gaps share the rest, so the cases stand all the way round.
-  const float spare = fills.empty() ? 0 : (2 * kPi * lay.radius - total) / float(fills.size());
-  total += spare * float(fills.size());
+  // Fewer cases than the ring holds: the gaps share the rest, so the cases stand all the way round, a gap between
+  // wings taking four shares to one between cases, so the wings still show apart.
+  auto wing_after = [&](size_t i) { return fills[i].wing != fills[(i + 1) % fills.size()].wing; };
+  float shares = 0;
+  for (size_t i = 0; i < fills.size(); ++i) shares += wing_after(i) ? 4.0f : 1.0f;
+  const float share = shares > 0 ? (2 * kPi * lay.radius - total) / shares : 0;
+  total = std::max(total, 2 * kPi * lay.radius);
   float s = 0;
   const Vec3 up{0, 1, 0};
   for (size_t i = 0; i < fills.size(); ++i) {
@@ -532,7 +536,8 @@ LibraryLayout library_layout(const Library& lib, double now) {
       if (bp.lean > 0) bp.centre.y -= bp.half[0] * std::sin(bp.lean);
       lay.books.push_back(bp);
     }
-    s += f.c.width + (i + 1 < fills.size() && fills[i + 1].wing != f.wing ? kWingGap : kCaseGap) + spare;
+    s += f.c.width + (i + 1 < fills.size() && fills[i + 1].wing != f.wing ? kWingGap : kCaseGap) +
+         share * (wing_after(i) ? 4.0f : 1.0f);
   }
   // The pile: papers in stacks round the reading table.
   lay.table = {0, lay.floor_y + kTableTop, 0};
@@ -807,7 +812,12 @@ std::string library_plain(const std::string& md) {
     }
     // inline marks: [[a|b]] -> b, [[a]] -> a, [t](u) -> t, **x** / __x__ / `x` -> x
     std::string r;
+    std::vector<size_t> closers;  // where an *italic*'s closing mark stands, to be dropped when reached
     for (size_t i = 0; i < t.size();) {
+      if (std::find(closers.begin(), closers.end(), i) != closers.end()) {
+        ++i;
+        continue;
+      }
       if (t.compare(i, 2, "[[") == 0) {
         size_t c = t.find("]]", i + 2);
         if (c != std::string::npos) {
@@ -838,11 +848,18 @@ std::string library_plain(const std::string& md) {
       if ((t[i] == '*' || t[i] == '_') && (i == 0 || t[i - 1] == ' ' || t[i - 1] == '(') && i + 1 < t.size() &&
           t[i + 1] != ' ' && t[i + 1] != t[i]) {  // *italic*: its marks go (not a star in "2 * 3", nor a_name's)
         size_t j = i + 1;
-        for (; j < t.size(); ++j)
+        for (; j < t.size(); ++j) {
+          if (t[j] == '`' || t.compare(j, 2, "[[") == 0) {  // (a mark inside code or a link doesn't close it)
+            size_t e = t[j] == '`' ? t.find('`', j + 1) : t.find("]]", j + 2);
+            if (e == std::string::npos) break;
+            j = e + (t[j] == '`' ? 0 : 1);
+            continue;
+          }
           if (t[j] == t[i] && t[j - 1] != ' ' && (j + 1 >= t.size() || !std::isalnum((unsigned char)t[j + 1]))) break;
-        if (j < t.size()) {
-          r += t.substr(i + 1, j - i - 1);
-          i = j + 1;
+        }
+        if (j < t.size() && t[j] == t[i]) {  // the marks go; what's between is read as usual
+          closers.push_back(j);
+          ++i;
           continue;
         }
       }

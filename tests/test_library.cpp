@@ -251,6 +251,8 @@ static void test_plain() {
     CHECK(it.find("Black Friday and quiet x") != std::string::npos);
     CHECK(it.find("2 * 3 is a_name *not closed") != std::string::npos);
     CHECK(it.find("a bullet") != std::string::npos);
+    std::string in = library_plain("_(Goes on in [[plans/x|the plan]], **Canon**.)_ and the _deps folder `test_<t>`\n");
+    CHECK(in.find("(Goes on in the plan, Canon.) and the _deps folder test_<t>") != std::string::npos);
   }
   CHECK(p.find("See the b page and c, bold code site.") != std::string::npos);
   CHECK(p.find("|---|") == std::string::npos);

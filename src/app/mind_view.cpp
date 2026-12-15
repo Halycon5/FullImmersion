@@ -506,11 +506,14 @@ void MindView::library_keys(HWND hwnd, const std::function<bool(int)>& pressed, 
 }
 
 void MindView::go_to_library() {
-  // Into the middle, at a reader's height, facing the first case
+  // Into the middle, at a reader's height, facing the fullest case (the heart of the biggest wing)
   if (!library_.ready()) return;
   const auto& lay = library_.layout();
   cam_.pos = {0, lay.floor_y + 2.2f, 0};
-  if (!lay.cases.empty()) look_at(lay.cases.front().base + Vec3{0, 2.0f, 0});
+  const CasePlace* best = nullptr;
+  for (auto& c : lay.cases)
+    if (!best || c.pages.size() > best->pages.size()) best = &c;
+  if (best) look_at(best->base + Vec3{0, 2.0f, 0});
   else cam_.pitch = 0;
 }
 
