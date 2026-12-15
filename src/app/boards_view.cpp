@@ -78,6 +78,7 @@ void BoardsView::reload() {
   std::string sig;
   for (auto& d : dirs_) {
     sig += narrow(d) + "|";
+    stamp(d + L"\\finance\\*.json", sig);
     stamp(d + L"\\era\\*.json", sig);
     stamp(d + L"\\tasks.json", sig);
     stamp(d + L"\\places.json", sig);
@@ -88,8 +89,19 @@ void BoardsView::reload() {
   from_files_.clear();
   tasks_snap_.reset();
 
-  // The bank: Era's answers from the first folder that has any.
+  // The bank, from the first folder that has data for it. finance\bank.json is a whole bank board (core/boards.h's
+  // shape) that the refresh job builds from Claude's Personal Finance; it wins over Era's raw answers in era\.
   for (auto& d : dirs_) {
+    Board pf;
+    std::string err;
+    std::string text = read_file(d + L"\\finance\\bank.json");
+    if (!text.empty() && board_from_json(text, pf, err)) {
+      pf.id = "bank";
+      if (pf.title.empty()) pf.title = "Bank";
+      if (pf.source.empty()) pf.source = "Claude Personal Finance";
+      from_files_.push_back(std::move(pf));
+      break;
+    }
     json::Value a, r, c;
     bool ha = read_json(d + L"\\era\\accounts.json", a), hr = read_json(d + L"\\era\\recurring.json", r),
          hc = read_json(d + L"\\era\\cashflow.json", c);
