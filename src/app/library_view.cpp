@@ -59,7 +59,8 @@ HFONT font_for(int kind) {
   }
 }
 UINT text_flags(int kind) {
-  return DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS | (kind == 3 || kind == 4 ? DT_CENTER : 0);
+  // (DT_EDITCONTROL: a word longer than the line, a link say, breaks onto the next rather than running off the page)
+  return DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX | DT_EXPANDTABS | (kind == 3 || kind == 4 ? DT_CENTER : 0);
 }
 
 }  // namespace
@@ -231,6 +232,18 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
     std::wstring body = std::to_wstring(c.pages.size()) + (c.pages.size() == 1 ? L" page" : L" pages");
     if (c.shelves.size() > 1) body += L" in " + std::to_wstring(c.shelves.size()) + L" folders";
     if (dusty) body += L"  ·  " + std::to_wstring(dusty) + L" dusty";
+    if (c.shelves.size() > 2) {  // a shared case: which folders, so they can be told apart
+      std::wstring names;
+      for (size_t k = 0; k < c.shelves.size(); ++k) {
+        const LibShelf& sh = lib_.shelves[size_t(c.shelves[k])];
+        if (k == 12) {
+          names += L", …";
+          break;
+        }
+        names += (k ? L", " : L"") + w(sh.name.empty() ? std::string("top") : sh.name);
+      }
+      body += L"\n" + names;
+    }
     if (lit) body += L"\n" + std::to_wstring(lit) + L" found here";
     Panel p;
     p.exe = "library";
@@ -251,7 +264,7 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
       Panel p;
       p.exe = "library";
       p.width = 1.6f;
-      std::wstring body = std::to_wstring(notes) + L" loose notes, not yet filed into a page";
+      std::wstring body = std::to_wstring(notes) + L" loose notes, not yet filed";
       if (dusty) body += L"\n" + std::to_wstring(dusty) + L" of them dusty";
       pics.push_back(cards.get(L"The pile", body, 0xCFC6A8, p.aspect));
       p.set_pose(top, f * -1.0f, flat_toward);
@@ -506,6 +519,7 @@ void LibraryView::paginate(Cards& cards) {
       for (size_t c = 0; c < b.cells.size(); ++c) {
         if (b.cells[c].empty()) continue;
         std::wstring name = c < heads.size() ? heads[c] : L"";
+        if (name == L"#" || name == L"No." || name == L"No") name.clear();  // ("L1", not "#: L1")
         if (c == 0) recs.push_back({name.empty() ? b.cells[c] : name + L": " + b.cells[c], 7});
         else recs.push_back({name.empty() ? b.cells[c] : name + L": " + b.cells[c], 0});
       }
@@ -546,8 +560,17 @@ void LibraryView::paginate(Cards& cards) {
     if (y > 0 && y + b.h > avail) pages_.push_back({}), y = 0;
     if (y == 0 && b.text.empty()) continue;  // no blank line at a page's top
     // a heading (or a table's head) never ends a page: it goes over with what follows
-    if ((b.kind == 1 || b.kind == 5 || b.kind == 7) && i + 1 < blocks_.size() && y > 0 && y + b.h + blocks_[i + 1].h > avail)
-      pages_.push_back({}), y = 0;
+    if ((b.kind == 1 || b.kind == 5 || b.kind == 7) && y > 0) {
+      // what must come with it: blank lines, then the first thing under it (a table's head and its first row both)
+      int with = b.h;
+      for (size_t k = i + 1; k < blocks_.size() && blocks_[k].kind != 9; ++k) {
+        with += blocks_[k].h;
+        if (blocks_[k].text.empty() && blocks_[k].table < 0) continue;
+        if (blocks_[k].kind == 5 && k + 1 < blocks_.size() && blocks_[k + 1].kind == 6) continue;
+        break;
+      }
+      if (y + with > avail) pages_.push_back({}), y = 0;
+    }
     // a table running onto a new page has its head again
     if (y == 0 && b.kind == 6 && b.table >= 0 && tables_[size_t(b.table)].head >= 0) {
       int hd = tables_[size_t(b.table)].head;

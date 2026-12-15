@@ -405,6 +405,11 @@ LibraryLayout library_layout(const Library& lib, double now) {
     f.used = std::max(f.used, x_after);
     f.rows = std::max(f.rows, b.row + 1);
   };
+  auto folder_len = [&](const LibShelf& s) {  // a folder's length on a shelf, as its books will stand
+    float len = 0;
+    for (int pi : s.pages) len += step_of(book_of_page(pi, 0, 0));
+    return len;
+  };
   // A wing's folders in order, each its own case (or cases); then its small folders, a few to a shared case.
   std::vector<int> small_folders;
   auto flush_small = [&]() {
@@ -423,8 +428,7 @@ LibraryLayout library_layout(const Library& lib, double now) {
     };
     for (int si : small_folders) {
       const LibShelf& s = lib.shelves[size_t(si)];
-      float len = 0;
-      for (int pi : s.pages) len += book_thick(lib.pages[size_t(pi)]) + 0.07f;
+      float len = folder_len(s);
       bool fits_row = f && x + kFolderGap + len <= usable;
       if (f && !fits_row && row + 1 < kRows) ++row, x = 0, fits_row = true;
       if (!f || !fits_row) {
@@ -455,7 +459,7 @@ LibraryLayout library_layout(const Library& lib, double now) {
       continue;
     }
     if (si > 0 && lib.shelves[si - 1].wing != s.wing) flush_small();
-    if (s.pages.size() <= kSmallFolder) {
+    if (s.pages.size() <= kSmallFolder && folder_len(s) <= usable) {  // (on one row of a shared case)
       small_folders.push_back(int(si));
       continue;
     }
