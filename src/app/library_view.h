@@ -59,7 +59,7 @@ class LibraryView {
               std::vector<ID3D11ShaderResourceView*>& pics, std::vector<bool>& on_top);
 
   // Reading.
-  void open(int page);
+  void open(int page, const std::string& who = "");  // who: an agent that asked
   void close();
   bool reading() const { return reading_ >= 0; }
   void turn(int by);           // spreads forward (or back)
@@ -98,10 +98,18 @@ class LibraryView {
   std::string reading_id_;  // kept across a reload
   struct Block {
     std::wstring text;
-    int kind = 0;  // 0 text, 1 heading, 2 code, 3 the title, 4 a line under it, 9 the next page
+    int kind = 0;  // 0 text, 1 heading, 2 code, 3 the title, 4 a line under it, 5 a table's head row, 6 a table
+                   // row, 9 the next page
     int h = 0;
+    int table = -1;  // a row's table
+    std::vector<std::wstring> cells;
+  };
+  struct Table {
+    std::vector<int> cols;  // each column's width (pixels)
+    int head = -1;          // its head row's block, repeated at the top of a page it runs onto
   };
   std::vector<Block> blocks_;
+  std::vector<Table> tables_;
   std::vector<std::vector<std::pair<int, int>>> pages_;  // each page: (block, y)
   int spread_ = 0, drawn_spread_ = -1;
   bool paginated_ = false;

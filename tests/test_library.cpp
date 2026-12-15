@@ -214,9 +214,9 @@ static void test_plain() {
   CHECK(p.find("\x01Title\n") == 0);
   CHECK(p.find("See the b page and c, bold code site.") != std::string::npos);
   CHECK(p.find("|---|") == std::string::npos);
-  CHECK(p.find("\x02" "a  \xC2\xB7  b\n") != std::string::npos);
-  CHECK(p.find("\x03" "1  \xC2\xB7  2\n") != std::string::npos);
-  CHECK(p.find("\x03" "y  \xC2\xB7  z\n") != std::string::npos);
+  CHECK(p.find("\x02" "a\x1f" "b\n") != std::string::npos);
+  CHECK(p.find("\x03" "1\x1f" "2\n") != std::string::npos);
+  CHECK(p.find("\x03" "y\x1f" "z\n") != std::string::npos);
   CHECK(p.find("\xE2\x80\xA2 one") != std::string::npos);
   CHECK(p.find("  \xE2\x80\xA2 two") != std::string::npos);
   CHECK(p.find("    raw") != std::string::npos);

@@ -227,16 +227,35 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
     for (int pi : s.pages) dusty += dust_of(lib_.pages[size_t(pi)], now) > 0;
     int lit = 0;
     for (int pi : s.pages) lit += size_t(pi) < glow_.size() && glow_[size_t(pi)] > 0;
-    std::wstring body = std::to_wstring(s.pages.size()) + L" pages";
+    std::wstring body = std::to_wstring(s.pages.size()) + (s.pages.size() == 1 ? L" page" : L" pages");
     if (dusty) body += L"  ·  " + std::to_wstring(dusty) + L" dusty";
     if (lit) body += L"\n" + std::to_wstring(lit) + L" found here";
     Panel p;
     p.exe = "library";
-    p.width = std::min(2.3f, c.width * 0.95f);
+    p.width = std::clamp(c.width + 0.25f, 1.35f, 2.3f);  // (a narrow case's board reaches a little over its gaps)
     pics.push_back(cards.get(w(c.label), body, lit ? 0xFFD24A : 0xD9A35A, p.aspect));
     p.set_pose(top + c.out * 0.02f, c.out, c.out * -1.0f);
     out.push_back(p);
     on_top.push_back(false);
+  }
+  // a card over the reading table: what the papers are
+  {
+    int notes = 0, dusty = 0;
+    for (auto& s : lib_.shelves)
+      if (s.pile)
+        for (int pi : s.pages) ++notes, dusty += dust_of(lib_.pages[size_t(pi)], now) > 0;
+    Vec3 top = lay_.table + Vec3{0, 1.6f, 0};
+    if (notes > 0 && dot(top - cam.pos, f) > 0 && length(top - cam.pos) < 40) {
+      Panel p;
+      p.exe = "library";
+      p.width = 1.6f;
+      std::wstring body = std::to_wstring(notes) + L" loose notes, not yet filed into a page";
+      if (dusty) body += L"\n" + std::to_wstring(dusty) + L" of them dusty";
+      pics.push_back(cards.get(L"The pile", body, 0xCFC6A8, p.aspect));
+      p.set_pose(top, f * -1.0f, flat_toward);
+      out.push_back(p);
+      on_top.push_back(false);
+    }
   }
   // the card of the book pointed at
   if (hovered_ >= 0 && hovered_ < (int)lib_.pages.size() && reading_ < 0) {
@@ -305,7 +324,7 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
 
 // --- reading ---
 
-void LibraryView::open(int page) {
+void LibraryView::open(int page, const std::string& who) {
   if (page < 0 || page >= (int)lib_.pages.size()) return;
   reading_ = page;
   reading_id_ = lib_.pages[size_t(page)].full_id();
@@ -313,10 +332,11 @@ void LibraryView::open(int page) {
   paginated_ = false;
   drawn_spread_ = -1;
   ++version_;
-  if (log) log("library: reading " + reading_id_);
+  if (log) log("library: " + (who.empty() ? std::string("reading ") : who + " opened ") + reading_id_);
 }
 
 void LibraryView::close() {
+  if (log && !reading_id_.empty()) log("library: closed " + reading_id_);
   reading_ = -1;
   reading_id_.clear();
   blocks_.clear();
@@ -336,6 +356,7 @@ void LibraryView::paginate(Cards& cards) {
   paginated_ = true;
   blocks_.clear();
   pages_.clear();
+  tables_.clear();
   const LibPage& pg = lib_.pages[size_t(reading_)];
   double now = days_now();
   // the flyleaf: its title, where it is, who wrote it, when, its tags and links
@@ -384,9 +405,65 @@ void LibraryView::paginate(Cards& cards) {
     DrawTextW(dc, t.empty() ? L" " : t.c_str(), -1, &r, DT_CALCRECT | text_flags(kind));
     return int(r.bottom) + (kind == 1 ? 22 : kind == 3 ? 30 : kind == 5 || kind == 6 ? 6 : 8);
   };
+  // Tables: each run of rows split into cells, its columns as wide as their widest cell (shared out if the page is
+  // narrower), each row as tall as its tallest cell.
+  constexpr int kCellPad = 18;
+  for (size_t i = 0; i < blocks_.size();) {
+    if (blocks_[i].kind != 5 && blocks_[i].kind != 6) {
+      ++i;
+      continue;
+    }
+    Table t;
+    size_t j = i;
+    std::vector<int> natural;
+    for (; j < blocks_.size() && (blocks_[j].kind == 5 || blocks_[j].kind == 6); ++j) {
+      Block& b = blocks_[j];
+      if (b.kind == 5 && j > i) break;  // a second head: a second table
+      b.table = int(tables_.size());
+      if (b.kind == 5) t.head = int(j);
+      size_t at = 0;
+      for (;;) {
+        size_t sep = b.text.find(L'\x1f', at);
+        b.cells.push_back(b.text.substr(at, sep == std::wstring::npos ? std::wstring::npos : sep - at));
+        if (sep == std::wstring::npos) break;
+        at = sep + 1;
+      }
+      SelectObject(dc, fonts[b.kind]);
+      for (size_t c = 0; c < b.cells.size(); ++c) {
+        RECT r{0, 0, 0, 0};
+        DrawTextW(dc, b.cells[c].empty() ? L" " : b.cells[c].c_str(), -1, &r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        if (natural.size() <= c) natural.resize(c + 1, 0);
+        natural[c] = std::max(natural[c], int(r.right) + kCellPad);
+      }
+    }
+    int sum = 0;
+    for (int n : natural) sum += n;
+    t.cols = natural;
+    if (sum > width) {  // shared out: each its part, none thinner than a short word
+      int left = width;
+      for (size_t c = 0; c < t.cols.size(); ++c) {
+        t.cols[c] = std::max(90, int(double(width) * natural[c] / sum));
+        left -= t.cols[c];
+      }
+      if (left < 0 && !t.cols.empty()) t.cols.back() = std::max(60, t.cols.back() + left);
+    }
+    for (size_t k = i; k < j; ++k) {
+      Block& b = blocks_[k];
+      SelectObject(dc, fonts[b.kind]);
+      int h = 0;
+      for (size_t c = 0; c < b.cells.size() && c < t.cols.size(); ++c) {
+        RECT r{0, 0, t.cols[c] - kCellPad, 0};
+        DrawTextW(dc, b.cells[c].empty() ? L" " : b.cells[c].c_str(), -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        h = std::max(h, int(r.bottom));
+      }
+      b.h = std::min(avail - 40, h + 14);
+    }
+    tables_.push_back(t);
+    i = j;
+  }
   std::vector<Block> fitted;
   for (auto& b : blocks_) {
-    if (b.kind == 9) {
+    if (b.kind == 9 || b.table >= 0) {
       fitted.push_back(b);
       continue;
     }
@@ -415,8 +492,15 @@ void LibraryView::paginate(Cards& cards) {
     }
     if (y > 0 && y + b.h > avail) pages_.push_back({}), y = 0;
     if (y == 0 && b.text.empty()) continue;  // no blank line at a page's top
-    // a heading never ends a page: it goes over with what follows
-    if (b.kind == 1 && i + 1 < blocks_.size() && y > 0 && y + b.h + blocks_[i + 1].h > avail) pages_.push_back({}), y = 0;
+    // a heading (or a table's head) never ends a page: it goes over with what follows
+    if ((b.kind == 1 || b.kind == 5) && i + 1 < blocks_.size() && y > 0 && y + b.h + blocks_[i + 1].h > avail)
+      pages_.push_back({}), y = 0;
+    // a table running onto a new page has its head again
+    if (y == 0 && b.kind == 6 && b.table >= 0 && tables_[size_t(b.table)].head >= 0) {
+      int hd = tables_[size_t(b.table)].head;
+      pages_.back().push_back({hd, y});
+      y += blocks_[size_t(hd)].h;
+    }
     pages_.back().push_back({int(i), y});
     y += b.h;
   }
@@ -469,15 +553,23 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
       else if (b.kind == 2) ink = RGB(40, 60, 70);
       SetTextColor(dc, ink);
       RECT tr{x0, kMarginTop + y, side * kPageW + kPageW - kMarginX, kMarginTop + y + b.h + 4};
-      if (b.kind == 5 || b.kind == 6) {  // a table's rows: a faint band under the head, a hairline between rows
-        RECT band{x0 - 10, tr.top - 3, tr.right + 10, tr.top + b.h - 3};
-        HBRUSH br = CreateSolidBrush(b.kind == 5 ? RGB(226, 212, 184) : RGB(232, 222, 200));
+      if (b.table >= 0) {  // a table's row: its cells in columns, a band under the head, a hairline under each row
+        const Table& t = tables_[size_t(b.table)];
+        int right = x0;
+        for (int cw : t.cols) right += cw;
+        RECT band{x0 - 8, tr.top, std::min(right, int(tr.right)) + 8, tr.top + b.h - 4};
+        HBRUSH br = CreateSolidBrush(b.kind == 5 ? RGB(226, 212, 184) : RGB(214, 200, 172));
         if (b.kind == 5) FillRect(dc, &band, br);
-        else {
-          RECT hair{band.left, band.bottom - 1, band.right, band.bottom};
-          FillRect(dc, &hair, br);
-        }
+        RECT hair{band.left, band.bottom, band.right, band.bottom + 1};
+        FillRect(dc, &hair, br);
         DeleteObject(br);
+        int cx = x0;
+        for (size_t c = 0; c < b.cells.size() && c < t.cols.size(); ++c) {
+          RECT cr{cx, tr.top + 5, cx + t.cols[c] - 18, tr.top + b.h};
+          DrawTextW(dc, b.cells[c].c_str(), -1, &cr, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+          cx += t.cols[c];
+        }
+        continue;
       }
       DrawTextW(dc, b.text.c_str(), -1, &tr, text_flags(b.kind));
     }
@@ -581,9 +673,8 @@ std::optional<AgentReply> LibraryView::handle(const AgentRequest& req) {
     }
     int i = lib_.find(id);
     if (i < 0) return AgentReply{404, "application/json", "{\"error\": \"no such page\"}"};
-    open(i);
+    open(i, req.agent);
     if (int by = int(v.num("spread", 0)); by > 0) paginated_ = false, spread_ = by;  // (clamped once it's laid out)
-    if (log) log("library: " + req.agent + " opened " + lib_.pages[size_t(i)].full_id());
     return AgentReply{200, "application/json", "{\"open\": " + json::quote(lib_.pages[size_t(i)].full_id()) + "}"};
   }
   std::vector<std::pair<int, float>> shown;

@@ -135,7 +135,7 @@ std::optional<AgentReply> library_handle(const Library& lib, const AgentRequest&
 
 // Markdown made plain for a book's pages: headings as their words (marked, see below), [[link|text]] as text,
 // **bold**, `code` and the like unwrapped. A line that was a heading starts with "\x01"; a table's row is its cells
-// joined by " · ", starting "\x02" for the head row, "\x03" for the rest.
+// joined by "\x1f", starting "\x02" for the head row, "\x03" for the rest.
 std::string library_plain(const std::string& markdown);
 
 }  // namespace fi

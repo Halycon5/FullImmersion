@@ -449,7 +449,7 @@ LibraryLayout library_layout(const Library& lib, double now) {
     for (auto& b : f.books) {
       BookPlace bp = b.b;
       float row_floor = kPlinth + float(f.rows - 1 - b.row) * kRowHeight + kBoard;  // above the base (on the floor)
-      Vec3 left = f.c.base - f.c.along * (room / 2);
+      Vec3 left = f.c.base - f.c.along * ((f.rows > 1 ? room : f.used) / 2);  // (one row: in the middle)
       bp.along = f.c.along, bp.up = up, bp.out = f.c.out;
       if (bp.lean > 0) {  // tipped over along the shelf, round its foot
         float c = std::cos(bp.lean), sn = std::sin(bp.lean);
@@ -497,7 +497,7 @@ Scene library_scene(const Library& lib, const LibraryLayout& lay, int hovered, i
   bd.disc(bd.group("white", Shade::Lit, floor_rgb, 1), {0, lay.floor_y, 0}, lay.radius + 3.2f, 72);
   bd.disc(bd.group("white", Shade::Lit, rug, 1), {0, lay.floor_y + 0.01f, 0}, std::max(3.0f, lay.radius - 1.6f), 72);
   // the cases
-  const float wood[3] = {0.2f, 0.11f, 0.055f}, dark[3] = {0.085f, 0.05f, 0.03f};
+  const float wood[3] = {0.3f, 0.17f, 0.085f}, dark[3] = {0.07f, 0.04f, 0.025f};
   auto& wg = bd.group("white", Shade::Lit, wood, 1);
   auto& dg = bd.group("white", Shade::Lit, dark, 1);
   for (auto& c : lay.cases) {
@@ -527,7 +527,7 @@ Scene library_scene(const Library& lib, const LibraryLayout& lay, int hovered, i
     if (hot || picked)
       for (float& v : rgb) v = std::min(1.0f, v * 1.7f + 0.05f);
     Vec3 c = b.centre;
-    if (g > 0 && b.half[1] > 0.05f) c = c + b.out * (0.22f * g + 0.08f);  // a found book comes out of its shelf
+    if (g > 0 && b.half[1] > 0.05f) c = c + b.out * (0.08f * g + 0.06f);  // a found book comes forward on its shelf
     if (g > 0) {  // ... and shines, gold over its own colour
       float lit[3];
       for (int k = 0; k < 3; ++k) lit[k] = std::round((0.45f * rgb[k] + 0.55f * (k == 0 ? 1.0f : k == 1 ? 0.8f : 0.4f)) * 8) / 8;
@@ -712,7 +712,7 @@ std::string library_plain(const std::string& md) {
       int depth = 0;  // (a "|" inside [[link|words]] isn't a cell's edge)
       for (size_t k = 0; k <= inner.size(); ++k) {
         if (k == inner.size() || (inner[k] == '|' && depth == 0)) {
-          cells += (cells.empty() ? "" : "  \xC2\xB7  ") + trim(cell);
+          cells += (cells.empty() ? "" : "\x1f") + trim(cell);
           cell.clear();
           continue;
         }

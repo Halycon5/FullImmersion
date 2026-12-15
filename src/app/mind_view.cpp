@@ -399,6 +399,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     float dist = length(c - cam_.pos);
     if (dot(c - cam_.pos, f) < 0) continue;  // behind you
     bool close_by = int(i) == hovered_ || int(i) == chosen_;
+    if (!close_by && library_.among_shelves(cam_.pos)) continue;  // among the shelves, the cases' names come first
     std::wstring body = std::wstring(status_label(s.status)) + L" " + kind_label(s.kind);
     if (!s.note.empty()) body += L"  ·  " + w(s.note);
     if (close_by && !s.open.empty()) body += L"\nDouble-click: " + w(s.open);
