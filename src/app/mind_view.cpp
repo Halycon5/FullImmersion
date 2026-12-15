@@ -415,7 +415,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     pics.push_back(pic);
     tops.push_back(false);
   }
-  if (legend_ && !library_.reading()) {
+  if (legend_ && !library_.reading() && !library_.among_shelves(cam_.pos)) {  // (among the shelves it'd hide them)
     Panel p;
     p.exe = "mind";
     auto* pic = cards.get(

@@ -100,6 +100,7 @@ struct CasePlace {
   Vec3 base;             // the middle of its front edge, on the floor
   Vec3 along, out;       // unit: its width (left to right as you face it), and towards the centre
   float width = 0, height = 0, depth = 0;
+  int rows = 1;          // shelves of books, as many as it holds (at most five)
 };
 struct LibraryLayout {
   std::vector<BookPlace> books;  // wiki pages on the shelves, then the pile's papers on the table
@@ -133,7 +134,8 @@ std::optional<AgentReply> library_handle(const Library& lib, const AgentRequest&
                                          bool* show_asked = nullptr);
 
 // Markdown made plain for a book's pages: headings as their words (marked, see below), [[link|text]] as text,
-// **bold**, `code` and the like unwrapped, tables' pipes kept. Each line that was a heading starts with "\x01".
+// **bold**, `code` and the like unwrapped. A line that was a heading starts with "\x01"; a table's row is its cells
+// joined by " · ", starting "\x02" for the head row, "\x03" for the rest.
 std::string library_plain(const std::string& markdown);
 
 }  // namespace fi

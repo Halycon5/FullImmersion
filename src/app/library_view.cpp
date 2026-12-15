@@ -52,6 +52,8 @@ HFONT font_for(int kind) {
     case 2: return CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
     case 3: return CreateFontW(-60, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
     case 4: return CreateFontW(-27, 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+    case 5: return CreateFontW(-27, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+    case 6: return CreateFontW(-27, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
     default: return CreateFontW(-30, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
   }
 }
@@ -223,12 +225,15 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
     const LibShelf& s = lib_.shelves[size_t(c.shelf)];
     int dusty = 0;
     for (int pi : s.pages) dusty += dust_of(lib_.pages[size_t(pi)], now) > 0;
+    int lit = 0;
+    for (int pi : s.pages) lit += size_t(pi) < glow_.size() && glow_[size_t(pi)] > 0;
     std::wstring body = std::to_wstring(s.pages.size()) + L" pages";
     if (dusty) body += L"  ·  " + std::to_wstring(dusty) + L" dusty";
+    if (lit) body += L"\n" + std::to_wstring(lit) + L" found here";
     Panel p;
     p.exe = "library";
-    p.width = 2.3f;
-    pics.push_back(cards.get(w(c.label), body, 0xD9A35A, p.aspect));
+    p.width = std::min(2.3f, c.width * 0.95f);
+    pics.push_back(cards.get(w(c.label), body, lit ? 0xFFD24A : 0xD9A35A, p.aspect));
     p.set_pose(top + c.out * 0.02f, c.out, c.out * -1.0f);
     out.push_back(p);
     on_top.push_back(false);
@@ -361,6 +366,8 @@ void LibraryView::paginate(Cards& cards) {
     at = nl == std::string::npos ? plain.size() : nl + 1;
     int kind = 0;
     if (!line.empty() && line[0] == '\x01') kind = 1, line.erase(0, 1);
+    else if (!line.empty() && line[0] == '\x02') kind = 5, line.erase(0, 1);  // a table's head row
+    else if (!line.empty() && line[0] == '\x03') kind = 6, line.erase(0, 1);  // one of its rows
     else if (line.rfind("    ", 0) == 0) kind = 2;
     bool blank = line.find_first_not_of(" \t") == std::string::npos;
     if (blank && was_blank) continue;
@@ -369,13 +376,13 @@ void LibraryView::paginate(Cards& cards) {
   }
   // measure, then fill pages
   HDC dc = CreateCompatibleDC(nullptr);
-  HFONT fonts[5] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4)};
+  HFONT fonts[7] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4), font_for(5), font_for(6)};
   const int width = kPageW - 2 * kMarginX, avail = kPageH - kMarginTop - kMarginBottom;
   auto measure = [&](const std::wstring& t, int kind) {
     SelectObject(dc, fonts[kind == 9 ? 0 : kind]);
     RECT r{0, 0, width, 0};
     DrawTextW(dc, t.empty() ? L" " : t.c_str(), -1, &r, DT_CALCRECT | text_flags(kind));
-    return int(r.bottom) + (kind == 1 ? 22 : kind == 3 ? 30 : 8);
+    return int(r.bottom) + (kind == 1 ? 22 : kind == 3 ? 30 : kind == 5 || kind == 6 ? 6 : 8);
   };
   std::vector<Block> fitted;
   for (auto& b : blocks_) {
@@ -447,7 +454,7 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
   FillRect(dc, &g, gutter);
   for (RECT* e : {&top, &bottom, &l, &r}) FillRect(dc, e, edge);
   SetBkMode(dc, TRANSPARENT);
-  HFONT fonts[5] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4)};
+  HFONT fonts[7] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4), font_for(5), font_for(6)};
   HFONT number_font = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
   for (int side = 0; side < 2; ++side) {
     size_t pi = size_t(spread_ * 2 + side);
@@ -456,10 +463,22 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
     for (auto& [bi_, y] : pages_[pi]) {
       const Block& b = blocks_[size_t(bi_)];
       SelectObject(dc, fonts[b.kind]);
-      SetTextColor(dc, b.kind == 1 || b.kind == 3 ? RGB(70, 28, 18) : b.kind == 4 ? RGB(110, 90, 70) : b.kind == 2
-                                                                                                  ? RGB(40, 60, 70)
-                                                                                                  : RGB(38, 30, 24));
+      COLORREF ink = RGB(38, 30, 24);
+      if (b.kind == 1 || b.kind == 3 || b.kind == 5) ink = RGB(70, 28, 18);
+      else if (b.kind == 4) ink = RGB(110, 90, 70);
+      else if (b.kind == 2) ink = RGB(40, 60, 70);
+      SetTextColor(dc, ink);
       RECT tr{x0, kMarginTop + y, side * kPageW + kPageW - kMarginX, kMarginTop + y + b.h + 4};
+      if (b.kind == 5 || b.kind == 6) {  // a table's rows: a faint band under the head, a hairline between rows
+        RECT band{x0 - 10, tr.top - 3, tr.right + 10, tr.top + b.h - 3};
+        HBRUSH br = CreateSolidBrush(b.kind == 5 ? RGB(226, 212, 184) : RGB(232, 222, 200));
+        if (b.kind == 5) FillRect(dc, &band, br);
+        else {
+          RECT hair{band.left, band.bottom - 1, band.right, band.bottom};
+          FillRect(dc, &hair, br);
+        }
+        DeleteObject(br);
+      }
       DrawTextW(dc, b.text.c_str(), -1, &tr, text_flags(b.kind));
     }
     // its number at the foot

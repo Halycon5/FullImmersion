@@ -372,6 +372,8 @@ LibraryLayout library_layout(const Library& lib, double now) {
     CasePlace c;
     std::string wing;
     std::vector<Pending> books;
+    float used = 0;  // the longest row's length
+    int rows = 1;
   };
   std::vector<CaseFill> fills;
   const float usable = kCaseWidth - 2 * kSide - 0.06f;
@@ -411,35 +413,43 @@ LibraryLayout library_layout(const Library& lib, double now) {
       b.row = row;
       x += thick + 0.004f + (b.b.lean > 0 ? 0.06f : 0);
       fills.back().books.push_back(b);
+      fills.back().used = std::max(fills.back().used, x);
+      fills.back().rows = std::max(fills.back().rows, row + 1);
     }
     if (part > 1) {  // "(1)" on the first of several
       for (auto& f : fills)
         if (f.c.shelf == int(si) && f.c.label == case_label(lib, s, 1)) f.c.label = case_label(lib, s, 1) + " (1)";
     }
   }
+  // Each case as tall as its rows of books, and a case of one row only as wide as it needs.
+  for (auto& f : fills) {
+    f.c.rows = f.rows;
+    f.c.width = f.rows > 1 ? kCaseWidth : std::clamp(f.used + 2 * kSide + 0.06f + 0.1f, 1.1f, kCaseWidth);
+  }
   // Round the ring: a case's width each and a gap, a wider gap between wings; the ring as big as that needs.
   float total = 0;
   for (size_t i = 0; i < fills.size(); ++i)
-    total += kCaseWidth + (i + 1 < fills.size() && fills[i + 1].wing != fills[i].wing ? kWingGap : kCaseGap);
+    total += fills[i].c.width + (i + 1 < fills.size() && fills[i + 1].wing != fills[i].wing ? kWingGap : kCaseGap);
   if (fills.size() > 0 && fills.front().wing != fills.back().wing) total += kWingGap - kCaseGap;
   lay.radius = std::max(8.0f, total / (2 * kPi));
   float s = 0;
   const Vec3 up{0, 1, 0};
   for (size_t i = 0; i < fills.size(); ++i) {
     CaseFill& f = fills[i];
-    float mid = s + kCaseWidth / 2;
+    float mid = s + f.c.width / 2;
     float th = (mid - total / 2) / lay.radius;  // the first case to the left of straight ahead, round to the right
     Vec3 d{std::sin(th), 0, -std::cos(th)};
     f.c.out = d * -1.0f;
     f.c.along = {std::cos(th), 0, std::sin(th)};
     f.c.base = d * lay.radius + Vec3{0, lay.floor_y, 0};
-    f.c.width = kCaseWidth, f.c.depth = kCaseDepth;
-    f.c.height = kPlinth + kRows * kRowHeight + kCaseTop;
+    f.c.depth = kCaseDepth;
+    f.c.height = kPlinth + float(f.rows) * kRowHeight + kCaseTop;
+    const float room = f.c.width - 2 * kSide - 0.06f;
     lay.cases.push_back(f.c);
     for (auto& b : f.books) {
       BookPlace bp = b.b;
-      float row_floor = lay.floor_y + kPlinth + float(kRows - 1 - b.row) * kRowHeight + kBoard;
-      Vec3 left = f.c.base - f.c.along * (usable / 2);
+      float row_floor = kPlinth + float(f.rows - 1 - b.row) * kRowHeight + kBoard;  // above the base (on the floor)
+      Vec3 left = f.c.base - f.c.along * (room / 2);
       bp.along = f.c.along, bp.up = up, bp.out = f.c.out;
       if (bp.lean > 0) {  // tipped over along the shelf, round its foot
         float c = std::cos(bp.lean), sn = std::sin(bp.lean);
@@ -451,7 +461,7 @@ LibraryLayout library_layout(const Library& lib, double now) {
       if (bp.lean > 0) bp.centre.y -= bp.half[0] * std::sin(bp.lean);
       lay.books.push_back(bp);
     }
-    s += kCaseWidth + (i + 1 < fills.size() && fills[i + 1].wing != f.wing ? kWingGap : kCaseGap);
+    s += f.c.width + (i + 1 < fills.size() && fills[i + 1].wing != f.wing ? kWingGap : kCaseGap);
   }
   // The pile: papers in stacks round the reading table.
   lay.table = {0, lay.floor_y + kTableTop, 0};
@@ -487,7 +497,7 @@ Scene library_scene(const Library& lib, const LibraryLayout& lay, int hovered, i
   bd.disc(bd.group("white", Shade::Lit, floor_rgb, 1), {0, lay.floor_y, 0}, lay.radius + 3.2f, 72);
   bd.disc(bd.group("white", Shade::Lit, rug, 1), {0, lay.floor_y + 0.01f, 0}, std::max(3.0f, lay.radius - 1.6f), 72);
   // the cases
-  const float wood[3] = {0.1f, 0.055f, 0.03f}, dark[3] = {0.05f, 0.028f, 0.016f};
+  const float wood[3] = {0.2f, 0.11f, 0.055f}, dark[3] = {0.085f, 0.05f, 0.03f};
   auto& wg = bd.group("white", Shade::Lit, wood, 1);
   auto& dg = bd.group("white", Shade::Lit, dark, 1);
   for (auto& c : lay.cases) {
@@ -501,7 +511,7 @@ Scene library_scene(const Library& lib, const LibraryLayout& lay, int hovered, i
     slab(wg, mid + a - c.along * (kSide / 2) + up * (c.height / 2), kSide / 2, c.height / 2, c.depth / 2);
     slab(wg, mid + up * (kPlinth / 2), c.width / 2, kPlinth / 2, c.depth / 2);  // the plinth
     slab(wg, mid + up * (c.height - kCaseTop / 2), c.width / 2 + 0.04f, kCaseTop / 2, c.depth / 2 + 0.03f);  // the top
-    for (int r = 1; r < kRows; ++r)
+    for (int r = 1; r < c.rows; ++r)
       slab(wg, mid + up * (kPlinth + float(r) * kRowHeight + kBoard / 2), c.width / 2 - kSide, kBoard / 2, c.depth / 2);
   }
   // the reading table: a round top on a thick foot
@@ -517,8 +527,15 @@ Scene library_scene(const Library& lib, const LibraryLayout& lay, int hovered, i
     if (hot || picked)
       for (float& v : rgb) v = std::min(1.0f, v * 1.7f + 0.05f);
     Vec3 c = b.centre;
-    if (g > 0 && b.half[1] > 0.05f) c = c + b.out * (0.14f * g + 0.04f);  // a found book leans out of its shelf
-    bd.box(bd.group("white", Shade::Lit, rgb, 1), c, b.along * b.half[0], b.up * b.half[1], b.out * b.half[2]);
+    if (g > 0 && b.half[1] > 0.05f) c = c + b.out * (0.22f * g + 0.08f);  // a found book comes out of its shelf
+    if (g > 0) {  // ... and shines, gold over its own colour
+      float lit[3];
+      for (int k = 0; k < 3; ++k) lit[k] = std::round((0.45f * rgb[k] + 0.55f * (k == 0 ? 1.0f : k == 1 ? 0.8f : 0.4f)) * 8) / 8;
+      bd.box(bd.group("white", Shade::Glow, lit, std::round((0.6f + 0.6f * g) * 4) / 4), c, b.along * b.half[0],
+             b.up * b.half[1], b.out * b.half[2]);
+    } else {
+      bd.box(bd.group("white", Shade::Lit, rgb, 1), c, b.along * b.half[0], b.up * b.half[1], b.out * b.half[2]);
+    }
     if (g > 0 || hot || picked) {  // a light round it
       const float gold[3] = {1.0f, 0.78f, 0.35f}, white[3] = {1, 1, 1};
       float pad = 0.018f;
@@ -661,11 +678,22 @@ std::optional<AgentReply> library_handle(const Library& lib, const AgentRequest&
 // --- a page made plain, for reading ---
 
 std::string library_plain(const std::string& md) {
-  std::istringstream in(md);
-  std::string l, out;
+  std::vector<std::string> lines;
+  {
+    std::istringstream in(md);
+    std::string l;
+    while (std::getline(in, l)) {
+      if (!l.empty() && l.back() == '\r') l.pop_back();
+      lines.push_back(l);
+    }
+  }
+  auto rule = [](const std::string& t) {  // a table's line of dashes
+    return !t.empty() && t[0] == '|' && t.find('-') != std::string::npos && t.find_first_not_of("|-: ") == std::string::npos;
+  };
+  std::string out;
   bool fence = false;
-  while (std::getline(in, l)) {
-    if (!l.empty() && l.back() == '\r') l.pop_back();
+  for (size_t li = 0; li < lines.size(); ++li) {
+    const std::string& l = lines[li];
     std::string t = trim(l);
     if (t.rfind("```", 0) == 0) {
       fence = !fence;
@@ -675,14 +703,31 @@ std::string library_plain(const std::string& md) {
       out += "    " + l + "\n";
       continue;
     }
-    // a table's line of dashes
-    if (!t.empty() && t[0] == '|' && t.find_first_not_of("|-: ") == std::string::npos) continue;
+    if (rule(t)) continue;
+    std::string mark;  // "\x02" a table's head row, "\x03" one of its rows
+    if (t.size() > 1 && t[0] == '|') {
+      mark = li + 1 < lines.size() && rule(trim(lines[li + 1])) ? "\x02" : "\x03";
+      std::string cells, cell;
+      std::string inner = t.substr(1, t.back() == '|' ? t.size() - 2 : std::string::npos);
+      int depth = 0;  // (a "|" inside [[link|words]] isn't a cell's edge)
+      for (size_t k = 0; k <= inner.size(); ++k) {
+        if (k == inner.size() || (inner[k] == '|' && depth == 0)) {
+          cells += (cells.empty() ? "" : "  \xC2\xB7  ") + trim(cell);
+          cell.clear();
+          continue;
+        }
+        if (inner.compare(k, 2, "[[") == 0) ++depth;
+        if (inner.compare(k, 2, "]]") == 0 && depth > 0) --depth;
+        cell += inner[k];
+      }
+      t = cells;
+    }
     bool heading = false;
-    if (!t.empty() && t[0] == '#') {
+    if (mark.empty() && !t.empty() && t[0] == '#') {
       size_t n = t.find_first_not_of('#');
       if (n != std::string::npos && n <= 6 && t[n] == ' ') t = trim(t.substr(n)), heading = true;
     }
-    if (!heading) {
+    if (!heading && mark.empty()) {
       if (t.rfind("- ", 0) == 0 || t.rfind("* ", 0) == 0) t = "\xE2\x80\xA2 " + t.substr(2);
       else if (t.rfind("> ", 0) == 0) t = "  " + t.substr(2);
       // keep the leading spaces of nested bullets
@@ -721,7 +766,7 @@ std::string library_plain(const std::string& md) {
       }
       r += t[i++];
     }
-    out += (heading ? "\x01" : "") + r + "\n";
+    out += (heading ? "\x01" : mark) + r + "\n";
   }
   return out;
 }

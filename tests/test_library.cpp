@@ -122,6 +122,7 @@ static void test_layout() {
   for (auto& b : lay.books) {
     const LibPage& p = lib.pages[size_t(b.page)];
     CHECK(b.centre.y > lay.floor_y);
+    CHECK(b.centre.y - b.half[1] >= lay.floor_y + (p.pile ? 0.9f : 0.26f) - 1e-3f);  // on a shelf or the table
     if (p.pile) CHECK(std::fabs(b.centre.y - lay.table.y) < 0.05f);
     else CHECK(length(Vec3{b.centre.x, 0, b.centre.z}) > lay.radius &&
                     length(Vec3{b.centre.x, 0, b.centre.z}) < lay.radius + 0.5f + 1.6f);  // in its case, behind the front edge
@@ -166,6 +167,9 @@ static void test_many() {
   CHECK(lay.cases.size() >= 2);
   CHECK(lay.cases.size() >= 2 && lay.cases[0].label == "log (1)" && lay.cases[1].label == "log (2)");
   CHECK(lay.books.size() == 400);
+  // every book stands inside its case's height
+  for (auto& b : lay.books) CHECK(b.centre.y + b.half[1] < lay.floor_y + lay.cases[0].height);
+  CHECK(lay.cases[0].rows == 5);
   // no two books overlap along a shelf
   for (size_t i = 1; i < lay.books.size(); ++i) {
     const BookPlace &a = lay.books[i - 1], &b = lay.books[i];
@@ -206,11 +210,13 @@ static void test_door() {
 
 static void test_plain() {
   std::string p = library_plain("# Title\n\nSee [[a/b|the b page]] and [[c]], **bold** `code` [site](http://x).\n"
-                                "| a | b |\n|---|---|\n| 1 | 2 |\n- one\n  - two\n```\nraw\n```\n");
+                                "| a | b |\n|---|---|\n| 1 | 2 |\n| [[x|y]] | z |\n- one\n  - two\n```\nraw\n```\n");
   CHECK(p.find("\x01Title\n") == 0);
   CHECK(p.find("See the b page and c, bold code site.") != std::string::npos);
   CHECK(p.find("|---|") == std::string::npos);
-  CHECK(p.find("| 1 | 2 |") != std::string::npos);
+  CHECK(p.find("\x02" "a  \xC2\xB7  b\n") != std::string::npos);
+  CHECK(p.find("\x03" "1  \xC2\xB7  2\n") != std::string::npos);
+  CHECK(p.find("\x03" "y  \xC2\xB7  z\n") != std::string::npos);
   CHECK(p.find("\xE2\x80\xA2 one") != std::string::npos);
   CHECK(p.find("  \xE2\x80\xA2 two") != std::string::npos);
   CHECK(p.find("    raw") != std::string::npos);
