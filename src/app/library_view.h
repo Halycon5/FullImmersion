@@ -66,7 +66,7 @@ class LibraryView {
   void click_page(bool right)  { turn(right ? 1 : -1); }
   void reader_menu(HWND hwnd);
   void book_menu(HWND hwnd, int page);
-  bool near(Vec3 p) const;     // inside the ring of cases (to walk slower there)
+  bool among_shelves(Vec3 p) const;     // inside the ring of cases (to walk slower there)
 
   std::optional<AgentReply> handle(const AgentRequest& req);
 

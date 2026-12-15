@@ -69,7 +69,8 @@ LibraryView::~LibraryView() {
 void LibraryView::start(const std::wstring& data_dir) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  if (const wchar_t* e = _wgetenv(L"FI_LIBRARY"); e && *e) root_ = e;
+  wchar_t env[1024];
+  if (DWORD n = GetEnvironmentVariableW(L"FI_LIBRARY", env, 1024); n > 0 && n < 1024) root_ = env;
   if (root_.empty()) {
     std::wifstream f(data_dir + L"\\library_root.txt");
     std::wstring line;
@@ -172,7 +173,7 @@ void LibraryView::hover(int page) {
   ++version_;
 }
 
-bool LibraryView::near(Vec3 p) const {
+bool LibraryView::among_shelves(Vec3 p) const {
   return ready_ && std::sqrt(p.x * p.x + p.z * p.z) < lay_.radius + 6 && p.y > lay_.floor_y - 4 && p.y < lay_.floor_y + 12;
 }
 
@@ -447,7 +448,7 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
   for (RECT* e : {&top, &bottom, &l, &r}) FillRect(dc, e, edge);
   SetBkMode(dc, TRANSPARENT);
   HFONT fonts[5] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4)};
-  HFONT small = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+  HFONT number_font = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
   for (int side = 0; side < 2; ++side) {
     size_t pi = size_t(spread_ * 2 + side);
     if (pi >= pages_.size()) break;
@@ -462,7 +463,7 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
       DrawTextW(dc, b.text.c_str(), -1, &tr, text_flags(b.kind));
     }
     // its number at the foot
-    SelectObject(dc, small);
+    SelectObject(dc, number_font);
     SetTextColor(dc, RGB(140, 120, 95));
     std::wstring num = std::to_wstring(pi + 1) + L" / " + std::to_wstring(pages_.size());
     RECT nr{side * kPageW, H - kMarginBottom + 40, side * kPageW + kPageW, H - 20};
@@ -494,7 +495,7 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
   DeleteObject(bmp);
   for (HBRUSH b : {paper, gutter, edge}) DeleteObject(b);
   for (HFONT fnt : fonts) DeleteObject(fnt);
-  DeleteObject(small);
+  DeleteObject(number_font);
   DeleteDC(dc);
   drawn_spread_ = spread_;
   return srv_.get();

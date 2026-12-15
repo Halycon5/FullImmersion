@@ -343,7 +343,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     float turn = float(key('E')) - float(key('Q'));
     // Quicker far out, slower near the stars.
     float speed = std::max(6.0f, length(cam_.pos) * 0.45f) * (key(VK_SHIFT) ? 3.0f : 1.0f);
-    if (library_.near(cam_.pos)) speed = key(VK_SHIFT) ? 9.0f : 3.0f;  // among the shelves: a walk
+    if (library_.among_shelves(cam_.pos)) speed = key(VK_SHIFT) ? 9.0f : 3.0f;  // among the shelves: a walk
     Vec3 step = (f * ahead + right * across + Vec3{0, 1, 0} * rise) * (speed * dt);
     if (length(step) > 0) {
       cam_.pos = cam_.pos + step;
