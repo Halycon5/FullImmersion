@@ -53,6 +53,7 @@
 #include "core/spawn.h"
 #include "app/things_app.h"
 #include <commdlg.h>
+#include "app/radio.h"
 #include "app/tv.h"
 #include "app/web_views.h"
 #include "app/xr.h"
@@ -206,9 +207,9 @@ struct App {
   // The things standing in the city that you can carry too (the TV, the boards, the shops' boards): each by a
   // handle under it, as a panel is. Gathered each frame from their owners, who move them and keep where.
   struct Movable {
-    enum class Kind { Tv, Board, Shop, Thing, Picture } kind = Kind::Tv;
+    enum class Kind { Tv, Board, Shop, Thing, Picture, Radio } kind = Kind::Tv;
     std::string id;  // a board's
-    int index = -1;  // a shop's (a thing's, a picture's)
+    int index = -1;  // a shop's (a thing's, a picture's, a radio's: 0 music, 1 video)
     Panel panel;
   };
   std::vector<Movable> movables;
@@ -275,6 +276,7 @@ struct App {
   std::optional<std::array<float, 4>> spawn_at;  // --spawn x y z yaw: overrides map\\spawn.txt (for trying places)
   Rig rig;                    // the headset's play space in the room
   std::unique_ptr<Tv> tv;     // whatever video plays on the PC, on a wall (src/app/tv.h)
+  std::unique_ptr<Radios> radios;  // the music radio and the video radio (src/app/radio.h)
   float desk_spot[4] = {};    // where the desk stands in the map: x y z yaw (degrees)
   bool snap_ready = true;     // the right stick has come back to the middle since the last turn
 
@@ -648,12 +650,17 @@ struct App {
             save_recent();
             touch();
           }
+          if (i >= 0 && radios && is_youtube_host(room.panels[i].url)) web.cookies(e.window);  // loaded: its cookies too
           break;
         case WebViews::Event::Kind::Url:
           if (i >= 0 && is_web_url(e.text) && room.panels[i].url != e.text) {
             room.panels[i].url = e.text;
             touch();
           }
+          if (radios && is_youtube_host(e.text)) web.cookies(e.window);  // signed in there? the radios' sign-in
+          break;
+        case WebViews::Event::Kind::Cookies:
+          if (radios && radios->take_cookies(e.cookies)) logf("radio: YouTube sign-in taken from the page");
           break;
         case WebViews::Event::Kind::NewWindow:
           if (i >= 0) open_web(e.text, "", i);
@@ -949,6 +956,7 @@ struct App {
         }
         if (!hit && npcs.click(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) break;
         if (!hit && tv && tv->click(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) break;  // its remote
+        if (!hit && radios && radios->click(renderer.ray_through(view_cam(), float(local.x), float(local.y)))) break;
         if (!hit) take_keys();
         if (twice && !hit) {  // a double-click on the floor: walk there
           if (auto p = floor_at(local)) {
@@ -981,6 +989,9 @@ struct App {
           else p.width = std::clamp(p.width * std::pow(1.08f, steps), 0.15f, 8.0f);
         } else if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
           room.camera.fov_y = std::clamp(room.camera.fov_y * std::pow(0.93f, steps), 0.35f, 1.9f);
+        } else if (!hit && radios && radios->wheel(renderer.ray_through(view_cam(), float(local.x), float(local.y)),
+                                                   int(std::lround(steps)))) {
+          // on a radio: its volume
         } else if (!hit) {  // on nothing: back out of your eyes to behind you, and further, or in again
           zoom(steps);
         }
@@ -1014,6 +1025,7 @@ struct App {
         place_npc_spots(floor);
       }
       if (tv) tv->place(scene, desk_spot);
+      if (radios) radios->place(desk_spot);
       return;
     }
     if (renderer.has_scene() && std::fabs(floor - scene_floor) < 0.01f) return;
@@ -1035,6 +1047,7 @@ struct App {
          map ? "RP_City8" : "apartment", scene.triangles(), scene.batches.size(), scene.lights.size(), missing,
          narrow(asset_dir).c_str());
     if (tv) tv->place(scene, desk_spot);
+    if (radios) radios->place(desk_spot);
     settle();
     place_npc_spots(floor);
   }
@@ -1254,6 +1267,8 @@ struct App {
     movables.clear();
     if (tv)
       if (const Panel* p = tv->grab_panel()) movables.push_back({Movable::Kind::Tv, "", -1, *p});
+    if (radios)
+      for (int k = 0; k < kRadioCount; ++k) movables.push_back({Movable::Kind::Radio, "", k, *radios->grab_panel(k)});
     for (size_t k = 0; k < boards.shown().size() && k < boards.shown_ids().size(); ++k)
       movables.push_back({Movable::Kind::Board, boards.shown_ids()[k], -1, boards.shown()[k]});
     if (shops)
@@ -1308,6 +1323,7 @@ struct App {
       case Movable::Kind::Board: boards.move_live(m.id, c, o); break;
       case Movable::Kind::Shop: if (shops) shops->move_live(m.index, c, o); break;
       case Movable::Kind::Thing: if (things) things->move_live(m.index, c, o, vr ? head.position : room.camera.pos); break;
+      case Movable::Kind::Radio: if (radios) radios->move_live(m.index, c, o); break;
       case Movable::Kind::Picture: if (gallery) gallery->move_live(m.index, c, o); break;
     }
   }
@@ -1317,10 +1333,12 @@ struct App {
       case Movable::Kind::Board: boards.let_go(m.id); break;
       case Movable::Kind::Shop: if (shops) shops->let_go(m.index); break;
       case Movable::Kind::Thing: if (things) things->let_go(m.index); break;
+      case Movable::Kind::Radio: if (radios) radios->let_go(m.index); break;
       case Movable::Kind::Picture: if (gallery) gallery->let_go(m.index); break;
     }
     logf("moved %s", m.kind == Movable::Kind::Tv ? "the TV" : m.kind == Movable::Kind::Board ? m.id.c_str()
-                     : m.kind == Movable::Kind::Shop ? "a shop" : m.kind == Movable::Kind::Picture ? "a picture" : "a thing");
+                     : m.kind == Movable::Kind::Shop ? "a shop" : m.kind == Movable::Kind::Picture ? "a picture"
+                     : m.kind == Movable::Kind::Radio ? "a radio" : "a thing");
   }
 
   // A carried panel pushed against a wall, a table or a ceiling lies flat on it; brought up to another panel's
@@ -1540,6 +1558,28 @@ struct App {
                   "", p.window ? "hwnd:" + std::to_string(p.window) : "", 0x5cc8ff, false};
       add(t, [this, i] { hold_panel(i); });
     }
+    // The radios: switched on and off from here too, signed in, their stations.
+    if (radios) {
+      for (int k = 0; k < kRadioCount; ++k) {
+        bool on = radios->on(k);
+        std::string now = radios->now_playing(k);
+        SpawnTile t{"Radio", k ? "Video radio" : "Music radio",
+                    on ? (now.empty() ? "on" : now) : (k ? "switch it on: videos on the TV" : "switch it on"),
+                    k ? "TV" : "FM", "", k ? 0x78c8ffu : 0xc88cffu, on};
+        add(t, [this, k] { radios->switch_on(k, !radios->on(k)); });
+      }
+      add(SpawnTile{"Radio", radios->signed_in() ? "YouTube: signed in" : "Sign in to YouTube",
+                    radios->signed_in() ? "again, or as someone else" : "for your likes and your feed", "G", "", 0xff6c6c,
+                    radios->signed_in()},
+          [this] { open_web(kYoutubeSignIn, "Sign in to YouTube"); });
+      add(SpawnTile{"Radio", "Edit the stations", "radio.json", "{}", "", 0xc88cff, false}, [this] {
+        ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + radios->stations_path() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+      });
+      if (std::string m = radios->missing(); !m.empty())
+        add(SpawnTile{"Radio", "The radio's players", m, "?", "", 0xff8c5c, false}, [this] {
+          ShellExecuteW(nullptr, L"open", radios->dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        });
+    }
     // The things standing in the city, carried to wherever you are.
     gather_movables();
     for (int k = 0; k < (int)movables.size(); ++k) {
@@ -1547,6 +1587,10 @@ struct App {
       SpawnTile t;
       t.category = "Things";
       if (m.kind == Movable::Kind::Tv) t.label = "The TV", t.detail = "plays what you watch", t.glyph = "TV", t.rgb = 0xff8c5c;
+      else if (m.kind == Movable::Kind::Radio) {
+        t.category = "Radio", t.label = m.index ? "Bring the video radio" : "Bring the music radio";
+        t.detail = "here, to put down", t.glyph = m.index ? "TV" : "FM", t.rgb = m.index ? 0x78c8ff : 0xc88cff;
+      }
       else if (m.kind == Movable::Kind::Board) {
         t.label = m.id, t.detail = "a board", t.rgb = 0x5cffb0;
         if (!t.label.empty()) t.label[0] = char(std::toupper((unsigned char)t.label[0]));
@@ -2068,6 +2112,7 @@ struct App {
 
   // Requests from agents, then their cards, notes and lines for this frame.
   void agents_frame() {
+    if (radios) radios->update(tv.get());  // first: the video radio is the TV's to show
     if (tv) tv->update(hwnd);
     double now = now_ms();
     if (shops) shops->tick(now);
@@ -2168,6 +2213,7 @@ struct App {
     if (shops) shops->add_draws(draws);
     if (things) things->add_draws(draws);
     if (tv) tv->add_draws(draws);
+    if (radios) radios->add_draws(draws);
     if (gallery) gallery->add_draws(draws);
     // The handles of the things you can carry (just the handle: their pictures are drawn above).
     gather_movables();
@@ -2538,6 +2584,10 @@ struct App {
       xr->pulse(i, 0.01f, 0.3f);
       return;
     }
+    if (!h.hit && sel_down && radios && radios->click(ray)) {  // a radio
+      xr->pulse(i, 0.01f, 0.3f);
+      return;
+    }
 
     // On a live window: this hand is its mouse.
     if (on_live_picture(h.hit) || h.button_down || h.right_down) {
@@ -2858,10 +2908,12 @@ struct App {
       if (!on_phone)
         if (auto m = movable_handle(r); m && (!hover || m->second < hover->t)) hover_movable = m->first, hover.reset();
       if (tv) tv->hover(hover || on_phone || hover_movable >= 0 ? nullptr : &r);
+      if (radios) radios->hover(hover || on_phone || hover_movable >= 0 ? nullptr : &r);
     } else {
       npcs.hover(nullptr);
       hover_movable = -1;
       if (tv) tv->hover(nullptr);
+      if (radios) radios->hover(nullptr);
     }
     if (!on_live_picture(hover) && !on_phone && pass->target() && GetCapture() == nullptr && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
       pass->close();  // the pointer has left the picture: the room takes the mouse back
@@ -3427,6 +3479,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
   }
   bool start_in_mind = false;
+  bool start_radios[kRadioCount] = {false, false};
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   for (int i = 1; i < argc; ++i) {
@@ -3441,6 +3494,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
       app.quit_at = now_ms() + secs * 1000;
     } else if (a == L"--spawn-pictures" && i + 1 < argc) {  // each page of the spawn menu as <prefix>N.png
       app.spawn_pictures = narrow(argv[++i]);
+    } else if (a == L"--radio" && i + 1 < argc) {  // --radio music|video|both: switched on from the start
+      std::wstring w = argv[++i];
+      for (int k = 0; k < kRadioCount; ++k)
+        if (w == L"both" || w == (k ? L"video" : L"music")) start_radios[k] = true;
     } else if (a == L"--gallery-pictures" && i + 1 < argc) {
       app.gallery_pictures = narrow(argv[++i]);
     } else if (a == L"--third-person") {
@@ -3535,6 +3592,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   }
   app.pass = std::make_unique<Passthrough>(app.hwnd);
   app.tv = std::make_unique<Tv>(app.device.get(), data_dir() + L"\\tv.txt", [](const std::string& s) { logf("%s", s.c_str()); });
+  app.radios = std::make_unique<Radios>(app.device.get(), data_dir() + L"\\radio", [](const std::string& s) { logf("%s", s.c_str()); });
   app.load();
   app.load_recent();
   app.asset_dir = find_assets();
@@ -3549,6 +3607,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   else reattach(app.room.panels, app.open_windows());
   app.open_door(dir);
   app.mind.log = [](const std::string& s) { logf("%s", s.c_str()); };
+  for (int k = 0; k < kRadioCount; ++k)
+    if (start_radios[k] && app.radios) app.radios->switch_on(k, true);
   app.mind.read_only = app.headless;  // a look round for an agent changes nothing of yours
   app.mind.init(dir);
   if (start_in_mind && !app.vr) app.toggle_mind();

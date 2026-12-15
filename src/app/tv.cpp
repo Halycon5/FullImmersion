@@ -68,7 +68,10 @@ void Tv::save() const {
   f << tv_spot_text(desk_, *spot_);
 }
 
-std::string Tv::showing() const { return cap_ ? app_ + ": " + title_ : ""; }
+std::string Tv::showing() const {
+  if (own_) return "radio: " + own_->now.title;
+  return cap_ ? app_ + ": " + title_ : "";
+}
 
 void Tv::watch(HWND w) {
   cap_.reset();
@@ -91,7 +94,18 @@ void Tv::update(HWND own) {
     return;
   }
   double now = now_ms();
-  if (now - checked_at_ > 500) {
+  if (own_) {  // the video radio: its pictures, its remote; the PC's own media wait
+    if (cap_) {
+      cap_.reset();
+      app_.clear(), title_.clear();
+      log_("TV: showing the video radio");
+    }
+    remote_shown_ = true;
+    remote_now_ = own_->now;
+    remote_app_ = "radio";
+    remote_read_at_ = own_->read_at;
+    crop_ = UvRect{};
+  } else if (now - checked_at_ > 500) {
     checked_at_ = now;
     auto sessions = media_.sessions();
     int i = pick_session(sessions, app_);
@@ -134,7 +148,7 @@ void Tv::update(HWND own) {
       }
     }
   }
-  if (cap_) {
+  if (cap_ && !own_) {
     try {
       cap_->poll();
     } catch (...) {  // the window went away under us
@@ -160,7 +174,8 @@ void Tv::update(HWND own) {
   }
   // The screen's shape follows the picture's, inside a 16:9 box as wide as the spot.
   float aspect = 9.0f / 16;
-  if (cap_ && cap_->width() && cap_->height())
+  if (own_) aspect = own_->aspect;
+  else if (cap_ && cap_->width() && cap_->height())
     aspect = ((crop_.v1 - crop_.v0) * float(cap_->height())) / std::max(1e-3f, (crop_.u1 - crop_.u0) * float(cap_->width()));
   aspect = std::clamp(aspect, 0.2f, 2.5f);
   TvSpot s = *spot_;
@@ -194,6 +209,25 @@ bool Tv::click(const Ray& r) {
   auto h = remote_at(r);
   if (!h) return false;
   using P = RemoteHit::Part;
+  if (own_) {  // the video radio's remote
+    MediaCommand c = MediaCommand::TogglePlay;
+    double secs = 0;
+    switch (h->part) {
+      case P::TogglePlay: c = MediaCommand::TogglePlay; break;
+      case P::Stop: c = MediaCommand::Stop; break;
+      case P::Next: c = MediaCommand::Next; break;
+      case P::Previous: c = MediaCommand::Previous; break;
+      case P::Back: c = MediaCommand::Back; break;
+      case P::Ahead: c = MediaCommand::Ahead; break;
+      case P::Progress:
+        if (remote_now_.duration <= 0) return true;
+        c = MediaCommand::SeekTo, secs = h->fraction * remote_now_.duration;
+        break;
+      case P::None: return true;
+    }
+    if (own_->send) own_->send(c, secs);
+    return true;
+  }
   const char* what = nullptr;
   switch (h->part) {
     case P::TogglePlay:
@@ -379,7 +413,7 @@ void Tv::add_draws(std::vector<PanelDraw>& draws) const {
   PanelDraw s;
   s.panel = &screen_;
   s.bare = true;
-  s.picture = cap_ && cap_->texture() ? cap_->srv(true) : nullptr;  // none: the TV is off, a dark screen
+  s.picture = own_ ? own_->picture : cap_ && cap_->texture() ? cap_->srv(true) : nullptr;  // none: off, a dark screen
   s.uv[0] = crop_.u0, s.uv[1] = crop_.v0, s.uv[2] = crop_.u1, s.uv[3] = crop_.v1;
   draws.push_back(s);
   if (remote_shown_ && remote_srv_) {

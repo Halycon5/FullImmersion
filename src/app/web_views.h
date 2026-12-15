@@ -9,6 +9,7 @@
 // aren't on the taskbar. Sign-ins and cookies are kept in the data folder's web\ (sign in to claude.ai once).
 #pragma once
 #include <windows.h>
+#include "core/radio.h"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -22,9 +23,10 @@ namespace fi {
 class WebViews {
  public:
   struct Event {
-    enum class Kind { Title, Url, NewWindow, Closed, Failed } kind;
+    enum class Kind { Title, Url, NewWindow, Closed, Failed, Cookies } kind;
     HWND window = nullptr;
     std::string text;  // the title, the page's link, the link a page wanted opened, or what went wrong
+    std::vector<WebCookie> cookies;  // Cookies: every cookie of the pages' profile (for the radios' sign-in)
   };
 
   WebViews() = default;
@@ -44,6 +46,7 @@ class WebViews {
   void back(HWND window);
   void resize(HWND window, int w, int h);
   void close(HWND window);
+  void cookies(HWND window);  // the profile's cookies, as a Cookies event soon (from that page's view)
   bool owns(HWND window) const;
 
   std::vector<Event> take_events();  // what happened since last asked (called on the room's thread)
