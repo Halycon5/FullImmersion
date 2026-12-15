@@ -501,6 +501,9 @@ LibraryLayout library_layout(const Library& lib, double now) {
     total += fills[i].c.width + (i + 1 < fills.size() && fills[i + 1].wing != fills[i].wing ? kWingGap : kCaseGap);
   if (fills.size() > 0 && fills.front().wing != fills.back().wing) total += kWingGap - kCaseGap;
   lay.radius = std::max(8.0f, total / (2 * kPi));
+  // Fewer cases than the ring holds: the gaps share the rest, so the cases stand all the way round.
+  const float spare = fills.empty() ? 0 : (2 * kPi * lay.radius - total) / float(fills.size());
+  total += spare * float(fills.size());
   float s = 0;
   const Vec3 up{0, 1, 0};
   for (size_t i = 0; i < fills.size(); ++i) {
@@ -529,7 +532,7 @@ LibraryLayout library_layout(const Library& lib, double now) {
       if (bp.lean > 0) bp.centre.y -= bp.half[0] * std::sin(bp.lean);
       lay.books.push_back(bp);
     }
-    s += f.c.width + (i + 1 < fills.size() && fills[i + 1].wing != f.wing ? kWingGap : kCaseGap);
+    s += f.c.width + (i + 1 < fills.size() && fills[i + 1].wing != f.wing ? kWingGap : kCaseGap) + spare;
   }
   // The pile: papers in stacks round the reading table.
   lay.table = {0, lay.floor_y + kTableTop, 0};
@@ -831,6 +834,17 @@ std::string library_plain(const std::string& md) {
       if (t[i] == '`') {
         ++i;
         continue;
+      }
+      if ((t[i] == '*' || t[i] == '_') && (i == 0 || t[i - 1] == ' ' || t[i - 1] == '(') && i + 1 < t.size() &&
+          t[i + 1] != ' ' && t[i + 1] != t[i]) {  // *italic*: its marks go (not a star in "2 * 3", nor a_name's)
+        size_t j = i + 1;
+        for (; j < t.size(); ++j)
+          if (t[j] == t[i] && t[j - 1] != ' ' && (j + 1 >= t.size() || !std::isalnum((unsigned char)t[j + 1]))) break;
+        if (j < t.size()) {
+          r += t.substr(i + 1, j - i - 1);
+          i = j + 1;
+          continue;
+        }
       }
       r += t[i++];
     }

@@ -246,6 +246,12 @@ static void test_plain() {
   std::string p = library_plain("# Title\n\nSee [[a/b|the b page]] and [[c]], **bold** `code` [site](http://x).\n"
                                 "| a | b |\n|---|---|\n| 1 | 2 |\n| [[x|y]] | z |\n- one\n  - two\n```\nraw\n```\n");
   CHECK(p.find("\x01Title\n") == 0);
+  {
+    std::string it = library_plain("- *Black Friday* and _quiet_ x\n2 * 3 is a_name *not closed\n* a bullet\n");
+    CHECK(it.find("Black Friday and quiet x") != std::string::npos);
+    CHECK(it.find("2 * 3 is a_name *not closed") != std::string::npos);
+    CHECK(it.find("a bullet") != std::string::npos);
+  }
   CHECK(p.find("See the b page and c, bold code site.") != std::string::npos);
   CHECK(p.find("|---|") == std::string::npos);
   CHECK(p.find("\x02" "a\x1f" "b\n") != std::string::npos);

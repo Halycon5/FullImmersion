@@ -560,13 +560,19 @@ void LibraryView::paginate(Cards& cards) {
     if (y > 0 && y + b.h > avail) pages_.push_back({}), y = 0;
     if (y == 0 && b.text.empty()) continue;  // no blank line at a page's top
     // a heading (or a table's head) never ends a page: it goes over with what follows
-    if ((b.kind == 1 || b.kind == 5 || b.kind == 7) && y > 0) {
-      // what must come with it: blank lines, then the first thing under it (a table's head and its first row both)
+    // (a short line ending in a colon leads into what follows, as a heading does)
+    auto leads = [&](const Block& x) {
+      return x.kind == 1 || x.kind == 5 || x.kind == 7 ||
+             (x.kind == 0 && !x.text.empty() && x.text.size() < 90 && x.text.back() == L':');
+    };
+    if (leads(b) && y > 0) {
+      // what must come with it: blank lines, then the first thing under it (a table's head and its first row, a
+      // record's bold line and the line after it)
       int with = b.h;
       for (size_t k = i + 1; k < blocks_.size() && blocks_[k].kind != 9; ++k) {
         with += blocks_[k].h;
         if (blocks_[k].text.empty() && blocks_[k].table < 0) continue;
-        if (blocks_[k].kind == 5 && k + 1 < blocks_.size() && blocks_[k + 1].kind == 6) continue;
+        if (leads(blocks_[k]) && k + 1 < blocks_.size()) continue;
         break;
       }
       if (y + with > avail) pages_.push_back({}), y = 0;
