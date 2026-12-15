@@ -153,6 +153,11 @@ const TOOLS = [
       'by ids. An empty q puts them back.',
     inputSchema: { type: 'object', properties: {
       as: AS, q: { type: 'string' }, ids: { type: 'array', items: { type: 'string' } } } } },
+  { name: 'library_open', route: ['POST', '/library/open'],
+    description: 'Open a Library page as a book in front of Milk in the mind space (spread: which pair of pages, ' +
+      'from 0). No id closes it.',
+    inputSchema: { type: 'object', properties: {
+      as: AS, id: { type: 'string' }, spread: { type: 'integer' } } } },
   { name: 'room_leave', route: ['POST', '/leave'],
     description: 'Leave the room (your name card goes).',
     inputSchema: { type: 'object', properties: { as: AS } } },

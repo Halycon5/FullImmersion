@@ -1,4 +1,5 @@
 #include "app/library_view.h"
+#include "core/json.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <cmath>
@@ -417,7 +418,10 @@ void LibraryView::paginate(Cards& cards) {
 
 ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
   if (reading_ < 0 || reading_ >= (int)lib_.pages.size() || !cards.device()) return nullptr;
-  if (!paginated_) paginate(cards), drawn_spread_ = -1;
+  if (!paginated_) {
+    paginate(cards), drawn_spread_ = -1;
+    spread_ = std::clamp(spread_, 0, std::max(0, int(pages_.size() + 1) / 2 - 1));
+  }
   if (drawn_spread_ == spread_ && srv_) return srv_.get();
   const int W = 2 * kPageW, H = kPageH;
   HDC dc = CreateCompatibleDC(nullptr);
@@ -547,6 +551,21 @@ void LibraryView::reader_menu(HWND hwnd) { book_menu(hwnd, reading_); }
 std::optional<AgentReply> LibraryView::handle(const AgentRequest& req) {
   if (req.path.rfind("/library", 0) != 0) return std::nullopt;
   if (!ready_) return AgentReply{503, "application/json", "{\"error\": \"the library is still being read\"}"};
+  if (req.path == "/library/open" && req.method == "POST") {  // a book opened in front of Milk (or closed)
+    json::Value v;
+    json::parse(req.body.empty() ? "{}" : req.body, v);
+    std::string id = v.str("id");
+    if (id.empty()) {
+      close();
+      return AgentReply{200, "application/json", "{\"closed\": true}"};
+    }
+    int i = lib_.find(id);
+    if (i < 0) return AgentReply{404, "application/json", "{\"error\": \"no such page\"}"};
+    open(i);
+    if (int by = int(v.num("spread", 0)); by > 0) paginated_ = false, spread_ = by;  // (clamped once it's laid out)
+    if (log) log("library: " + req.agent + " opened " + lib_.pages[size_t(i)].full_id());
+    return AgentReply{200, "application/json", "{\"open\": " + json::quote(lib_.pages[size_t(i)].full_id()) + "}"};
+  }
   std::vector<std::pair<int, float>> shown;
   bool asked = false;
   auto r = library_handle(lib_, req, &shown, &asked);

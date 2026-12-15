@@ -165,7 +165,7 @@ the right page, the wheel or Right to turn on, Left back, Esc to close); right-c
 links to it, open it in Notepad or show it in Explorer; Ctrl+F (or F3) finds books, which glow and lean out of their
 shelves. It's read on a thread and again whenever the folder changes. Elsewhere: `FI_LIBRARY` or
 `%APPDATA%\FullImmersion\library_root.txt`. Agents: `GET /library`, `/library/book?id=`, `/library/search?q=`,
-`POST /library/show` (`library_*` over MCP). The plan it's part of: [FullImmersion as the one hub](https://claude.ai/artifact/UW9AeyxomnE8TwnMHUjMxQ).
+`POST /library/show`, `POST /library/open` (`library_*` over MCP). The plan it's part of: [FullImmersion as the one hub](https://claude.ai/artifact/UW9AeyxomnE8TwnMHUjMxQ).
 
 **S0, the spikes** (done). Three small programs that proved the hard parts on Milk's PC (Windows 11, RTX 3060,
 Bigscreen Beyond on SteamVR) before the real app is built:

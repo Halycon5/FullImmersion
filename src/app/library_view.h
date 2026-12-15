@@ -9,7 +9,8 @@
 //   Ctrl+F or F3         find: the books that match glow and lean out of their shelves (Esc lets them settle)
 //   L                    stand in the Library
 //
-// Agents: GET /library, /library/book?id=, /library/search?q=, POST /library/show {q | ids}.
+// Agents: GET /library, /library/book?id=, /library/search?q=, POST /library/show {q | ids}, and
+// POST /library/open {id, spread?} to open a book in front of Milk ({} closes it).
 #pragma once
 #include "app/cards.h"
 #include "core/library.h"
