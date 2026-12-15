@@ -12,9 +12,13 @@
 //   F  see everything   T  face the middle   G  go to the middle   O  turning on/off   H  the legend
 //   Home / Esc  back to the city
 //
+// In the middle stands the Library (src/app/library_view.h): every wiki page of E:\Library as a book on its
+// shelves. Click a book to read it, right-click for its links, Ctrl+F (or F3) to find, L to stand among them.
+//
 // The file is read again whenever it changes on disk, so Milk's edits and agents' show up at once.
 #pragma once
 #include "app/cards.h"
+#include "app/library_view.h"
 #include "app/renderer.h"
 #include "core/agents.h"
 #include "core/mind.h"
@@ -49,6 +53,7 @@ class MindView {
   // Agents' routes (GET /mind, POST /mind/...), on or not.
   std::optional<AgentReply> handle(const AgentRequest& req);
   void flush();  // a save that was waiting, now
+  LibraryView& library() { return library_; }
   std::wstring path() const { return path_; }
 
  private:
@@ -68,7 +73,12 @@ class MindView {
   void rename(HWND hwnd, int i);
   void open_star(HWND hwnd, int i);
 
+  void library_keys(HWND hwnd, const std::function<bool(int)>& pressed, const std::function<bool(int)>& key);
+  void go_to_library();
+
   MindMap map_;
+  LibraryView library_;
+  int built_lib_ = -1;
   std::wstring path_;
   FILETIME known_{};    // the file's time as we last read or wrote it
   double checked_ = 0, save_at_ = 0;

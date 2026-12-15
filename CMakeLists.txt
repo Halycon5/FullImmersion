@@ -10,7 +10,7 @@ enable_testing()
 add_library(fi_core STATIC src/core/room.cpp src/core/json.cpp src/core/agents.cpp src/core/scene.cpp src/core/map.cpp
             src/core/body.cpp src/core/live.cpp src/core/phone.cpp src/core/shops.cpp src/core/things.cpp
             src/core/sophont.cpp src/core/sophont_eyes.cpp src/core/boards.cpp src/core/tv.cpp
-            src/core/tasks.cpp src/core/crowd.cpp src/core/hot.cpp src/core/nav.cpp src/core/artifacts.cpp src/core/mind.cpp
+            src/core/tasks.cpp src/core/crowd.cpp src/core/hot.cpp src/core/nav.cpp src/core/artifacts.cpp src/core/mind.cpp src/core/library.cpp
             src/core/spawn.cpp src/core/mover.cpp src/core/hydrus.cpp src/core/radio.cpp)
 target_include_directories(fi_core PUBLIC src)
 target_link_libraries(fi_core PUBLIC fi_rz)
@@ -29,6 +29,9 @@ add_test(NAME things COMMAND fi_thing_tests)
 add_executable(fi_mind_tests tests/test_mind.cpp)
 target_link_libraries(fi_mind_tests PRIVATE fi_core)
 add_test(NAME mind COMMAND fi_mind_tests)
+add_executable(fi_library_tests tests/test_library.cpp)
+target_link_libraries(fi_library_tests PRIVATE fi_core)
+add_test(NAME library COMMAND fi_library_tests)
 # A sophont read, worn and walked (needs RZ Engine's avatars: FI_RZ_AVATAR=<its avatars\rzcore>; skipped without).
 add_executable(sophont_check tests/sophont_check.cpp)
 target_link_libraries(sophont_check PRIVATE fi_core)
@@ -128,7 +131,7 @@ add_executable(FullImmersion WIN32
   src/app/npcs.cpp src/app/npc_looks.cpp
   src/app/customise.cpp
   src/app/web_views.cpp
-  src/app/mind_view.cpp
+  src/app/mind_view.cpp src/app/library_view.cpp
   src/app/gallery.cpp)
 target_link_libraries(FullImmersion PRIVATE fi_core fi_common openxr_loader d3dcompiler shell32 ole32 ws2_32 bcrypt winmm
                       windowscodecs comdlg32 version winhttp mfplat mfuuid "${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib")

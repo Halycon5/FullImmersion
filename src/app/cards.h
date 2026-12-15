@@ -14,6 +14,7 @@ class Cards {
   ID3D11ShaderResourceView* get(const std::wstring& title, const std::wstring& body, uint32_t accent_rgb,
                                 float& aspect);
   void sweep();  // drop cards not asked for since the last sweep
+  ID3D11Device* device() const { return device_; }
 
  private:
   struct Card {
