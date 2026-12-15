@@ -330,7 +330,7 @@ constexpr float kCaseGap = 0.35f, kWingGap = 1.6f;
 constexpr float kBookDepth = 0.34f;
 constexpr float kTableR = 1.7f, kTableTop = 0.95f;
 constexpr float kFolderGap = 0.16f;   // between two folders sharing a case
-constexpr size_t kSmallFolder = 6;    // a folder of this many pages or fewer shares a case
+constexpr size_t kSmallFolder = 12;   // a folder of this many pages or fewer shares a case
 
 void hsv(float h, float s, float v, float rgb[3]) {
   float r = std::fabs(h * 6 - 3) - 1, g = 2 - std::fabs(h * 6 - 2), b = 2 - std::fabs(h * 6 - 4);
@@ -415,8 +415,8 @@ LibraryLayout library_layout(const Library& lib, double now) {
     auto finish_case = [&]() {
       if (!f) return;
       std::string name;
-      for (size_t k = 0; k < names.size() && k < 3; ++k) name += (k ? ", " : "") + names[k];
-      if (names.size() > 3) name += " +" + std::to_string(names.size() - 3);
+      for (size_t k = 0; k < names.size() && k < 2; ++k) name += (k ? ", " : "") + names[k];
+      if (names.size() > 2) name += " +" + std::to_string(names.size() - 2);
       if (names.size() == 1) f->c.label = case_label(lib, lib.shelves[size_t(f->c.shelf)], 1);
       else f->c.label = lib.wings.size() > 1 ? f->wing + " · " + name : name;
       names.clear();
@@ -489,7 +489,7 @@ LibraryLayout library_layout(const Library& lib, double now) {
   // Each case as tall as its rows of books, and a case of one row only as wide as it needs.
   for (auto& f : fills) {
     f.c.rows = f.rows;
-    f.c.width = f.rows > 1 ? kCaseWidth : std::clamp(f.used + 2 * kSide + 0.06f + 0.1f, 1.1f, kCaseWidth);
+    f.c.width = f.rows > 1 ? kCaseWidth : std::clamp(f.used + 2 * kSide + 0.06f + 0.1f, 1.9f, kCaseWidth);
   }
   // Round the ring: a case's width each and a gap, a wider gap between wings; the ring as big as that needs.
   float total = 0;

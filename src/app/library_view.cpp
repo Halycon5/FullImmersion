@@ -53,6 +53,7 @@ HFONT font_for(int kind) {
     case 3: return CreateFontW(-60, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
     case 4: return CreateFontW(-27, 0, 0, 0, FW_NORMAL, TRUE, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
     case 5: return CreateFontW(-27, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
+    case 7: return CreateFontW(-30, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
     case 6: return CreateFontW(-27, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
     default: return CreateFontW(-30, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
   }
@@ -233,7 +234,7 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
     if (lit) body += L"\n" + std::to_wstring(lit) + L" found here";
     Panel p;
     p.exe = "library";
-    p.width = std::clamp(c.width + 0.1f, 1.5f, 2.6f);  // (a narrow case's board reaches a little over its gaps)
+    p.width = 2.0f;  // every board alike, so their letters are one size
     pics.push_back(cards.get(w(c.label), body, lit ? 0xFFD24A : 0xD9A35A, p.aspect));
     p.set_pose(top + c.out * 0.02f, c.out, c.out * -1.0f);
     out.push_back(p);
@@ -299,7 +300,7 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
     body += L"\nEsc lets them settle";
     pics.push_back(cards.get(head, body, 0xFFC857, p.aspect));
     float d = 2.0f, t = std::tan(cam.fov_y / 2);
-    p.width = 0.55f * d * t;
+    p.width = 0.65f * d * t;
     Vec3 centre = cam.pos + f * d + right * (d * t * aspect - p.width / 2 - 0.04f * d) -
                   up * (d * t - p.panel_height() / 2 - 0.04f * d);
     p.set_pose(centre, f * -1.0f, flat_toward);
@@ -398,13 +399,13 @@ void LibraryView::paginate(Cards& cards) {
   }
   // measure, then fill pages
   HDC dc = CreateCompatibleDC(nullptr);
-  HFONT fonts[7] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4), font_for(5), font_for(6)};
+  HFONT fonts[8] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4), font_for(5), font_for(6), font_for(7)};
   const int width = kPageW - 2 * kMarginX, avail = kPageH - kMarginTop - kMarginBottom;
   auto measure = [&](const std::wstring& t, int kind) {
     SelectObject(dc, fonts[kind == 9 ? 0 : kind]);
     RECT r{0, 0, width, 0};
     DrawTextW(dc, t.empty() ? L" " : t.c_str(), -1, &r, DT_CALCRECT | text_flags(kind));
-    return int(r.bottom) + (kind == 1 ? 22 : kind == 3 ? 30 : kind == 5 || kind == 6 ? 6 : 8);
+    return int(r.bottom) + (kind == 1 ? 22 : kind == 3 ? 30 : kind == 5 || kind == 6 || kind == 7 ? 6 : 8);
   };
   // Tables: each run of rows split into cells, its columns as wide as their widest cell (shared out if the page is
   // narrower), each row as tall as its tallest cell.
@@ -417,17 +418,18 @@ void LibraryView::paginate(Cards& cards) {
     Table t;
     size_t j = i;
     std::vector<int> natural, word;  // a column's widest cell on one line, and its longest word
+    bool tall = false;
     for (; j < blocks_.size() && (blocks_[j].kind == 5 || blocks_[j].kind == 6); ++j) {
       Block& b = blocks_[j];
       if (b.kind == 5 && j > i) break;  // a second head: a second table
       b.table = int(tables_.size());
       if (b.kind == 5) t.head = int(j);
-      size_t at = 0;
+      size_t from = 0;
       for (;;) {
-        size_t sep = b.text.find(L'\x1f', at);
-        b.cells.push_back(b.text.substr(at, sep == std::wstring::npos ? std::wstring::npos : sep - at));
+        size_t sep = b.text.find(L'\x1f', from);
+        b.cells.push_back(b.text.substr(from, sep == std::wstring::npos ? std::wstring::npos : sep - from));
         if (sep == std::wstring::npos) break;
-        at = sep + 1;
+        from = sep + 1;
       }
       SelectObject(dc, fonts[b.kind]);
       for (size_t c = 0; c < b.cells.size(); ++c) {
@@ -485,9 +487,32 @@ void LibraryView::paginate(Cards& cards) {
         h = std::max(h, int(r.bottom));
       }
       b.h = std::min(avail - 40, h + 14);
+      tall = tall || h + 14 > avail * 2 / 5;
     }
-    tables_.push_back(t);
-    i = j;
+    if (!tall) {
+      tables_.push_back(t);
+      i = j;
+      continue;
+    }
+    // Rows too long for a grid (one would fill most of a page): each row instead as a little record, its first
+    // cell in bold, then "Column: what it says" for the rest, which read and break over pages like any text.
+    std::vector<std::wstring> heads;
+    if (t.head >= 0) heads = blocks_[size_t(t.head)].cells;
+    std::vector<Block> recs;
+    for (size_t k = i; k < j; ++k) {
+      const Block& b = blocks_[k];
+      if (b.kind == 5) continue;
+      if (!recs.empty()) recs.push_back({L"", 0});
+      for (size_t c = 0; c < b.cells.size(); ++c) {
+        if (b.cells[c].empty()) continue;
+        std::wstring name = c < heads.size() ? heads[c] : L"";
+        if (c == 0) recs.push_back({name.empty() ? b.cells[c] : name + L": " + b.cells[c], 7});
+        else recs.push_back({name.empty() ? b.cells[c] : name + L": " + b.cells[c], 0});
+      }
+    }
+    blocks_.erase(blocks_.begin() + long(i), blocks_.begin() + long(j));
+    blocks_.insert(blocks_.begin() + long(i), recs.begin(), recs.end());
+    i += recs.size();
   }
   std::vector<Block> fitted;
   for (auto& b : blocks_) {
@@ -521,7 +546,7 @@ void LibraryView::paginate(Cards& cards) {
     if (y > 0 && y + b.h > avail) pages_.push_back({}), y = 0;
     if (y == 0 && b.text.empty()) continue;  // no blank line at a page's top
     // a heading (or a table's head) never ends a page: it goes over with what follows
-    if ((b.kind == 1 || b.kind == 5) && i + 1 < blocks_.size() && y > 0 && y + b.h + blocks_[i + 1].h > avail)
+    if ((b.kind == 1 || b.kind == 5 || b.kind == 7) && i + 1 < blocks_.size() && y > 0 && y + b.h + blocks_[i + 1].h > avail)
       pages_.push_back({}), y = 0;
     // a table running onto a new page has its head again
     if (y == 0 && b.kind == 6 && b.table >= 0 && tables_[size_t(b.table)].head >= 0) {
@@ -566,7 +591,7 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
   FillRect(dc, &g, gutter);
   for (RECT* e : {&top, &bottom, &l, &r}) FillRect(dc, e, edge);
   SetBkMode(dc, TRANSPARENT);
-  HFONT fonts[7] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4), font_for(5), font_for(6)};
+  HFONT fonts[8] = {font_for(0), font_for(1), font_for(2), font_for(3), font_for(4), font_for(5), font_for(6), font_for(7)};
   HFONT number_font = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Georgia");
   for (int side = 0; side < 2; ++side) {
     size_t pi = size_t(spread_ * 2 + side);
@@ -576,7 +601,7 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
       const Block& b = blocks_[size_t(bi_)];
       SelectObject(dc, fonts[b.kind]);
       COLORREF ink = RGB(38, 30, 24);
-      if (b.kind == 1 || b.kind == 3 || b.kind == 5) ink = RGB(70, 28, 18);
+      if (b.kind == 1 || b.kind == 3 || b.kind == 5 || b.kind == 7) ink = RGB(70, 28, 18);
       else if (b.kind == 4) ink = RGB(110, 90, 70);
       else if (b.kind == 2) ink = RGB(40, 60, 70);
       SetTextColor(dc, ink);

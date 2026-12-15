@@ -99,7 +99,7 @@ class LibraryView {
   struct Block {
     std::wstring text;
     int kind = 0;  // 0 text, 1 heading, 2 code, 3 the title, 4 a line under it, 5 a table's head row, 6 a table
-                   // row, 9 the next page
+                   // row, 7 a record's first line (a table too long for a grid), 9 the next page
     int h = 0;
     int table = -1;  // a row's table
     std::vector<std::wstring> cells;

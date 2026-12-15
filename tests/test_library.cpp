@@ -205,7 +205,7 @@ static void test_small_folders() {
   CHECK(lay.cases.size() >= 2 && lay.cases.size() <= 3);
   CHECK(lay.cases[0].label == "big" && lay.cases[0].pages.size() == 20);
   CHECK(lay.cases[1].shelves.size() >= 6);
-  CHECK(lay.cases[1].label.find("f10, f11, f12 +") == 0);
+  CHECK(lay.cases[1].label.find("f10, f11 +") == 0);
   size_t on = 0, folders = 0;
   for (auto& c : lay.cases) on += c.pages.size(), folders += c.shelves.size();
   CHECK(on == 44 && folders == 13);
