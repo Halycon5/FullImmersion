@@ -156,6 +156,17 @@ PC. A bank board built from Claude's Personal Finance can be dropped in as `fina
 `src/core/boards.h`); when it's there it replaces the bank made from the `era\` files. `places.json` there moves a board (`{"bank": {"x", "y", "z", "yaw", "width"}}`, metres round the desk). Agents
 can put up boards of their own through the door: `POST /board`, `POST /unboard`, `GET /boards`.
 
+**The Library, in the mind space** (Home, then **L**): every project's wiki in one place, `E:\Library`, a wing per
+project (`rz` is the Switchboard's wiki, which writes there; `fullimmersion`, `life` ...), stands in the middle of
+the mind space as bookcases round a reading table. A book per page, its spine the shelf's colour and as thick as
+the page is long; a page untouched for a month gathers dust and greys, after three months it leans. The pile's
+loose notes lie as papers on the table. Point at a book for its card; click to read it (two facing pages: click
+the right page, the wheel or Right to turn on, Left back, Esc to close); right-click to follow its links, see what
+links to it, open it in Notepad or show it in Explorer; Ctrl+F (or F3) finds books, which glow and lean out of their
+shelves. It's read on a thread and again whenever the folder changes. Elsewhere: `FI_LIBRARY` or
+`%APPDATA%\FullImmersion\library_root.txt`. Agents: `GET /library`, `/library/book?id=`, `/library/search?q=`,
+`POST /library/show` (`library_*` over MCP). The plan it's part of: [FullImmersion as the one hub](https://claude.ai/artifact/UW9AeyxomnE8TwnMHUjMxQ).
+
 **S0, the spikes** (done). Three small programs that proved the hard parts on Milk's PC (Windows 11, RTX 3060,
 Bigscreen Beyond on SteamVR) before the real app is built:
 

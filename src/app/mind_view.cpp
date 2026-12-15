@@ -1,4 +1,5 @@
 #include "app/mind_view.h"
+#include "core/scene_build.h"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <algorithm>
@@ -180,6 +181,8 @@ void MindView::init(const std::wstring& dir) {
     if (log) log("mind space: no mind.json yet, wrote a first one");
   }
   cam_.fov_y = 60.0f * kPi / 180.0f;
+  library_.log = log;
+  library_.start(dir);
 }
 
 void MindView::save() {
@@ -235,6 +238,7 @@ void MindView::reload_if_changed() {
 }
 
 std::optional<AgentReply> MindView::handle(const AgentRequest& req) {
+  if (auto lr = library_.handle(req)) return lr;
   bool ch = false;
   auto r = mind_handle(map_, req, ch);
   if (ch) {
@@ -307,18 +311,30 @@ Vec3 MindView::on_sphere(const Ray& ray, float r) const {
 
 void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) {
   reload_if_changed();
+  if (library_.poll()) dirty_ = true;
   aspect_ = r.height() ? float(r.width()) / float(r.height()) : aspect_;
   if (orbit_ && drag_ != Drag::Spin && drag_ != Drag::Star) {  // the globe turns slowly: once round in six minutes
     spin_ = quat_axis_angle({0, 1, 0}, dt * 2 * kPi / 360.0f) * spin_;
     moving_ = true;
   }
-  if (keys) {
+  if (keys && library_.reading()) {  // an open book has the keys: turning its pages, Esc to close it
     auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
     auto pressed = [&](int vk) {
       bool d = key(vk), was = was_down_[vk];
       was_down_[vk] = d;
       return d && !was;
     };
+    if (pressed(VK_RIGHT) || pressed(VK_NEXT) || pressed(VK_SPACE) || pressed('D')) library_.turn(1);
+    if (pressed(VK_LEFT) || pressed(VK_PRIOR) || pressed(VK_BACK) || pressed('A')) library_.turn(-1);
+    if (pressed(VK_ESCAPE)) library_.close();
+  } else if (keys) {
+    auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    auto pressed = [&](int vk) {
+      bool d = key(vk), was = was_down_[vk];
+      was_down_[vk] = d;
+      return d && !was;
+    };
+    library_keys(hwnd, pressed, key);
     Vec3 f, right, up;
     cam_.basis(f, right, up);
     float ahead = float(key('W') || key(VK_UP)) - float(key('S') || key(VK_DOWN));
@@ -327,13 +343,14 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     float turn = float(key('E')) - float(key('Q'));
     // Quicker far out, slower near the stars.
     float speed = std::max(6.0f, length(cam_.pos) * 0.45f) * (key(VK_SHIFT) ? 3.0f : 1.0f);
+    if (library_.near(cam_.pos)) speed = key(VK_SHIFT) ? 9.0f : 3.0f;  // among the shelves: a walk
     Vec3 step = (f * ahead + right * across + Vec3{0, 1, 0} * rise) * (speed * dt);
     if (length(step) > 0) {
       cam_.pos = cam_.pos + step;
       if (length(cam_.pos) > 4000) cam_.pos = normalize(cam_.pos) * 4000;
     }
     cam_.yaw += turn * 1.6f * dt;
-    if (pressed('F')) fit(aspect_);
+    if (pressed('F') && !key(VK_CONTROL)) fit(aspect_);
     if (pressed('T')) look_at({0, 0, 0});
     if (pressed('G')) {  // into the middle, looking out
       cam_.pos = {0, 0, 0};
@@ -356,7 +373,9 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
       }
     }
     bool esc = pressed(VK_ESCAPE);
-    if (esc && drag_ == Drag::Link) {
+    if (esc && library_.has_found()) {  // the found books settle first
+      library_.clear_found();
+    } else if (esc && drag_ == Drag::Link) {
       drag_ = Drag::None, link_to_.reset();
       ReleaseCapture();
     } else if (esc) {
@@ -372,6 +391,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
   cam_.basis(f, right, up);
   labels_.clear();
   std::vector<ID3D11ShaderResourceView*> pics;
+  std::vector<bool> tops;
   labels_.reserve(map_.stars.size() + 1);
   for (size_t i = 0; i < map_.stars.size(); ++i) {
     const Star& s = map_.stars[i];
@@ -393,8 +413,9 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     p.set_pose(centre, f * -1.0f, {std::sin(cam_.yaw), 0, -std::cos(cam_.yaw)});
     labels_.push_back(p);
     pics.push_back(pic);
+    tops.push_back(false);
   }
-  if (legend_) {
+  if (legend_ && !library_.reading()) {
     Panel p;
     p.exe = "mind";
     auto* pic = cards.get(
@@ -404,7 +425,8 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
         L"· orange needs · gold leads to · blue relates\nWASD fly · Space/C up/down · wheel zoom "
         L"· right-drag look · drag space to turn the globe · drag a star round its shell · Ctrl+drag "
         L"star to star to link · right-click for more · N new star · F see all · T face the middle "
-        L"· G go to the middle · O orbit on/off · H hide this · Home back",
+        L"· G go to the middle · O orbit on/off · H hide this · Home back\nThe Library in the middle: L go "
+        L"there · click a book to read it · right-click for its links · Ctrl+F find",
         0xC08CFF, p.aspect);
     float d = 2.0f, t = std::tan(cam_.fov_y / 2);
     p.width = 0.95f * d * t;
@@ -413,13 +435,16 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     p.set_pose(centre, f * -1.0f, {std::sin(cam_.yaw), 0, -std::cos(cam_.yaw)});
     labels_.push_back(p);
     pics.push_back(pic);
+    tops.push_back(false);
   }
+  library_.labels(cards, cam_, aspect_, labels_, pics, tops);
   draws_.clear();
   for (size_t i = 0; i < labels_.size(); ++i) {
     PanelDraw d;
     d.panel = &labels_[i];
     d.picture = pics[i];
     d.bare = true;
+    d.on_top = i < tops.size() && tops[i];
     draws_.push_back(d);
   }
   beams_.clear();
@@ -449,25 +474,68 @@ void MindView::rebuild(Renderer& r) {
   cam_.basis(f, right, up);
   bool same_view = length(cam_.pos - built_pos_) < 1e-4f && std::fabs(cam_.yaw - built_yaw_) < 1e-5f &&
                    std::fabs(cam_.pitch - built_pitch_) < 1e-5f;
-  if (!dirty_ && !moving_ && same_view && built_hover_ == hovered_ && built_chosen_ == chosen_) return;
+  if (!dirty_ && !moving_ && same_view && built_hover_ == hovered_ && built_chosen_ == chosen_ &&
+      built_lib_ == library_.version())
+    return;
   scene_ = mind_scene(map_, hovered_, chosen_, spin_, right, up);
+  if (library_.ready()) append_scene(scene_, library_.scene());  // the Library stands still in the middle
+  built_lib_ = library_.version();
   if (on_) r.set_scene(scene_.indices.empty() ? nullptr : &scene_, L"");
   dirty_ = moving_ = false;
   built_hover_ = hovered_, built_chosen_ = chosen_;
   built_pos_ = cam_.pos, built_yaw_ = cam_.yaw, built_pitch_ = cam_.pitch;
 }
 
+// --- the Library ---
+
+void MindView::library_keys(HWND hwnd, const std::function<bool(int)>& pressed, const std::function<bool(int)>& key) {
+  bool find = pressed(VK_F3);
+  if (key(VK_CONTROL) && pressed('F')) find = true;
+  if (find && library_.ready()) {
+    std::wstring words;
+    if (ask_text(hwnd, L"Find in the Library", words)) {
+      if (words.empty()) library_.clear_found();
+      else library_.find(narrow(words));
+    }
+    was_down_.clear();  // (the dialog had the keys)
+  }
+  if (pressed('L')) go_to_library();
+}
+
+void MindView::go_to_library() {
+  // Into the middle, at a reader's height, facing the first case
+  if (!library_.ready()) return;
+  const auto& lay = library_.layout();
+  cam_.pos = {0, lay.floor_y + 2.2f, 0};
+  if (!lay.cases.empty()) look_at(lay.cases.front().base + Vec3{0, 2.0f, 0});
+  else cam_.pitch = 0;
+}
+
 // --- the mouse ---
 
 void MindView::hover_at(POINT local, Renderer& r) {
   pointer_ = local;
-  hovered_ = map_.pick(r.ray_through(cam_, float(local.x), float(local.y)), spin_);
+  Ray ray = r.ray_through(cam_, float(local.x), float(local.y));
+  float ts = 1e30f, tb = 1e30f;
+  hovered_ = map_.pick(ray, spin_, &ts);
+  int book = library_.pick(ray, &tb);
+  if (hovered_ < 0) ts = 1e30f;
+  if (book >= 0 && tb < ts) hovered_ = -1;  // the book is nearer
+  else book = -1;
+  library_.hover(book);
 }
 
 void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r,
                         const std::function<void()>& take_keys) {
   Ray ray = r.ray_through(cam_, float(local.x), float(local.y));
   bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0;
+  if (library_.reading()) {  // an open book: clicks and the wheel turn its pages, right-click for its menu
+    if (msg == WM_MOUSEWHEEL) library_.turn(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
+    else if (msg == WM_LBUTTONDOWN) take_keys(), library_.click_page(local.x >= LONG(r.width() / 2));
+    else if (msg == WM_RBUTTONUP) library_.reader_menu(hwnd);
+    else if (msg == WM_MBUTTONDOWN) library_.close();
+    return;
+  }
   if (msg == WM_MOUSEWHEEL && drag_ == Drag::None) {
     // Towards what's under the pointer (a star, else the globe's surface there), or away from it.
     float steps = float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
@@ -523,6 +591,11 @@ void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r
       down_ = last_ = local;
       moved_ = false;
       hover_at(local, r);
+      if (library_.hovered() >= 0) {  // a book: open it
+        ReleaseCapture();
+        library_.open(library_.hovered());
+        return;
+      }
       DWORD now = GetTickCount();
       bool twice = hovered_ >= 0 && hovered_ == last_click_star_ && now - last_click_ms_ <= GetDoubleClickTime();
       last_click_ms_ = now, last_click_star_ = hovered_;
@@ -575,7 +648,8 @@ void MindView::on_mouse(HWND hwnd, UINT msg, WPARAM wp, POINT local, Renderer& r
       ReleaseCapture();
       if (!menu) return;
       hover_at(local, r);
-      if (hovered_ >= 0) star_menu(hwnd, hovered_, local, r);
+      if (library_.hovered() >= 0) library_.book_menu(hwnd, library_.hovered());
+      else if (hovered_ >= 0) star_menu(hwnd, hovered_, local, r);
       else board_menu(hwnd, local, r);
       return;
     }

@@ -132,6 +132,27 @@ const TOOLS = [
   { name: 'mind_remove', route: ['POST', '/mind/remove'],
     description: 'Take a star (and its links) out of the mind space.',
     inputSchema: { type: 'object', required: ['id'], properties: { as: AS, id: { type: 'string' } } } },
+  { name: 'library_shelves', route: ['GET', '/library'], reads: true,
+    description: "Milk's one Library (E:\\Library), every project's wiki in one place: its wings (rz, fullimmersion, " +
+      'life ...), the shelves (folders) in each, how many pages each holds and how many are dusty (untouched for a ' +
+      'month). In FullImmersion they stand as bookcases in the middle of the mind space. Read-only here: write pages ' +
+      "into the right wing's wiki folder (the Switchboard's wiki tools write the rz wing).",
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'library_search', route: ['GET', '/library/search'], reads: true,
+    description: 'Find pages in the Library by a few words (every word must be in a page): the best 20, each with ' +
+      'its id, title, a score and the line the first word is on. Search before writing a page: add to the one ' +
+      'that fits rather than making a second.',
+    inputSchema: { type: 'object', required: ['q'], properties: { q: { type: 'string' } } } },
+  { name: 'library_book', route: ['GET', '/library/book'], reads: true,
+    description: 'One page of the Library: its front lines (title, by, at, checked, tags, source), the pages it ' +
+      'links to and that link to it, how dusty it is, its file, and its text.',
+    inputSchema: { type: 'object', required: ['id'], properties: {
+      id: { type: 'string', description: 'wing/page ("rz/plans/the-lines"), a page id alone, or a title.' } } } },
+  { name: 'library_show', route: ['POST', '/library/show'],
+    description: 'Light books up for Milk in the Library (they glow and lean out of their shelves), by words or ' +
+      'by ids. An empty q puts them back.',
+    inputSchema: { type: 'object', properties: {
+      as: AS, q: { type: 'string' }, ids: { type: 'array', items: { type: 'string' } } } } },
   { name: 'room_leave', route: ['POST', '/leave'],
     description: 'Leave the room (your name card goes).',
     inputSchema: { type: 'object', properties: { as: AS } } },

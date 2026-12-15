@@ -1,4 +1,5 @@
 #include "core/mind.h"
+#include "core/scene_build.h"
 #include "core/json.h"
 #include <algorithm>
 #include <cctype>
@@ -360,79 +361,7 @@ float MindMap::outer() const {
 
 // --- what's drawn ---
 
-namespace {
-
-struct Builder {
-  Scene sc;
-  // Triangles gathered by look (texture, shade, colour, strength), made into batches at the end.
-  struct Group {
-    std::string tex;
-    Shade shade;
-    float rgb[3];
-    float strength;
-    std::vector<uint32_t> idx;
-  };
-  std::vector<Group> groups;
-  Group& group(const std::string& tex, Shade shade, const float rgb[3], float strength) {
-    for (auto& g : groups)
-      if (g.tex == tex && g.shade == shade && g.strength == strength && g.rgb[0] == rgb[0] && g.rgb[1] == rgb[1] &&
-          g.rgb[2] == rgb[2])
-        return g;
-    groups.push_back({tex, shade, {rgb[0], rgb[1], rgb[2]}, strength, {}});
-    return groups.back();
-  }
-  uint32_t vert(Vec3 p, Vec3 n, float u, float v) {
-    sc.vertices.push_back({p.x, p.y, p.z, n.x, n.y, n.z, u, v});
-    return uint32_t(sc.vertices.size() - 1);
-  }
-  // A square facing you, `half` each way from `c`.
-  void facing(Group& g, Vec3 c, Vec3 right, Vec3 up, float half) {
-    Vec3 n = cross(right, up);
-    Vec3 r = right * half, u = up * half;
-    uint32_t a = vert(c - r + u, n, 0, 0), b = vert(c + r + u, n, 1, 0), d = vert(c + r - u, n, 1, 1),
-             e = vert(c - r - u, n, 0, 1);
-    for (uint32_t i : {a, b, d, a, d, e}) g.idx.push_back(i);
-  }
-  // A star facing you: `points` points round, `inner` of the way in between them, `h` thick each way (towards you
-  // and away), a point up.
-  void star(Group& g, Vec3 c, Vec3 right, Vec3 up, float r, int points, float inner, float h) {
-    Vec3 toward = cross(right, up);  // (towards the camera)
-    std::vector<Vec3> ring;
-    for (int k = 0; k < points * 2; ++k) {
-      float a = float(k) * kPi / float(points);
-      float rr = k % 2 ? r * inner : r;
-      ring.push_back(c + right * (std::sin(a) * rr) + up * (std::cos(a) * rr));
-    }
-    Vec3 front = c + toward * h, back = c - toward * h;
-    for (size_t k = 0; k < ring.size(); ++k) {
-      Vec3 a = ring[k], b = ring[(k + 1) % ring.size()];
-      for (Vec3 apex : {front, back}) {
-        Vec3 n = normalize(cross(a - apex, b - apex));
-        if (dot(n, apex - c) < 0) n = n * -1.0f;  // outwards
-        uint32_t i0 = vert(apex, n, 0.5f, 0.5f), i1 = vert(a, n, 0.5f, 0.5f), i2 = vert(b, n, 0.5f, 0.5f);
-        g.idx.push_back(i0), g.idx.push_back(i1), g.idx.push_back(i2);
-      }
-    }
-  }
-  Scene finish() {
-    for (Shade pass : {Shade::Lit, Shade::Glow, Shade::Add})
-      for (auto& g : groups) {
-        if (g.shade != pass || g.idx.empty()) continue;
-        SceneBatch b;
-        b.texture = g.tex;
-        b.shade = g.shade;
-        b.tint[0] = g.rgb[0], b.tint[1] = g.rgb[1], b.tint[2] = g.rgb[2];
-        b.strength = g.strength;
-        b.first = uint32_t(sc.indices.size());
-        b.count = uint32_t(g.idx.size());
-        sc.indices.insert(sc.indices.end(), g.idx.begin(), g.idx.end());
-        sc.batches.push_back(b);
-      }
-    return std::move(sc);
-  }
-};
-
-}  // namespace
+using Builder = SceneBuilder;
 
 Scene mind_scene(const MindMap& m, int hovered, int chosen, Quat spin, Vec3 right, Vec3 up) {
   Builder bd;
