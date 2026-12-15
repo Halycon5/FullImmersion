@@ -222,17 +222,18 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
   for (auto& c : lay_.cases) {
     Vec3 top = c.base + Vec3{0, c.height + 0.55f, 0} - c.out * (c.depth / 2);
     if (dot(top - cam.pos, f) < 0 || length(top - cam.pos) > 90) continue;
-    const LibShelf& s = lib_.shelves[size_t(c.shelf)];
-    int dusty = 0;
-    for (int pi : s.pages) dusty += dust_of(lib_.pages[size_t(pi)], now) > 0;
-    int lit = 0;
-    for (int pi : s.pages) lit += size_t(pi) < glow_.size() && glow_[size_t(pi)] > 0;
-    std::wstring body = std::to_wstring(s.pages.size()) + (s.pages.size() == 1 ? L" page" : L" pages");
+    int dusty = 0, lit = 0;
+    for (int pi : c.pages) {
+      dusty += dust_of(lib_.pages[size_t(pi)], now) > 0;
+      lit += size_t(pi) < glow_.size() && glow_[size_t(pi)] > 0;
+    }
+    std::wstring body = std::to_wstring(c.pages.size()) + (c.pages.size() == 1 ? L" page" : L" pages");
+    if (c.shelves.size() > 1) body += L" in " + std::to_wstring(c.shelves.size()) + L" folders";
     if (dusty) body += L"  ·  " + std::to_wstring(dusty) + L" dusty";
     if (lit) body += L"\n" + std::to_wstring(lit) + L" found here";
     Panel p;
     p.exe = "library";
-    p.width = std::clamp(c.width + 0.25f, 1.35f, 2.3f);  // (a narrow case's board reaches a little over its gaps)
+    p.width = std::clamp(c.width + 0.1f, 1.5f, 2.6f);  // (a narrow case's board reaches a little over its gaps)
     pics.push_back(cards.get(w(c.label), body, lit ? 0xFFD24A : 0xD9A35A, p.aspect));
     p.set_pose(top + c.out * 0.02f, c.out, c.out * -1.0f);
     out.push_back(p);
@@ -298,7 +299,7 @@ void LibraryView::labels(Cards& cards, const Camera& cam, float aspect, std::vec
     body += L"\nEsc lets them settle";
     pics.push_back(cards.get(head, body, 0xFFC857, p.aspect));
     float d = 2.0f, t = std::tan(cam.fov_y / 2);
-    p.width = 0.75f * d * t;
+    p.width = 0.55f * d * t;
     Vec3 centre = cam.pos + f * d + right * (d * t * aspect - p.width / 2 - 0.04f * d) -
                   up * (d * t - p.panel_height() / 2 - 0.04f * d);
     p.set_pose(centre, f * -1.0f, flat_toward);
@@ -415,7 +416,7 @@ void LibraryView::paginate(Cards& cards) {
     }
     Table t;
     size_t j = i;
-    std::vector<int> natural;
+    std::vector<int> natural, word;  // a column's widest cell on one line, and its longest word
     for (; j < blocks_.size() && (blocks_[j].kind == 5 || blocks_[j].kind == 6); ++j) {
       Block& b = blocks_[j];
       if (b.kind == 5 && j > i) break;  // a second head: a second table
@@ -432,20 +433,47 @@ void LibraryView::paginate(Cards& cards) {
       for (size_t c = 0; c < b.cells.size(); ++c) {
         RECT r{0, 0, 0, 0};
         DrawTextW(dc, b.cells[c].empty() ? L" " : b.cells[c].c_str(), -1, &r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        if (natural.size() <= c) natural.resize(c + 1, 0);
+        if (natural.size() <= c) natural.resize(c + 1, 0), word.resize(c + 1, 0);
         natural[c] = std::max(natural[c], int(r.right) + kCellPad);
+        const std::wstring& txt = b.cells[c];
+        for (size_t a = 0; a < txt.size();) {
+          size_t e = txt.find(L' ', a);
+          if (e == std::wstring::npos) e = txt.size();
+          if (e > a) {
+            RECT wr{0, 0, 0, 0};
+            DrawTextW(dc, txt.c_str() + a, int(e - a), &wr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            word[c] = std::max(word[c], std::min(int(wr.right) + kCellPad, width * 2 / 5));
+          }
+          a = e + 1;
+        }
       }
     }
     int sum = 0;
     for (int n : natural) sum += n;
     t.cols = natural;
-    if (sum > width) {  // shared out: each its part, none thinner than a short word
-      int left = width;
-      for (size_t c = 0; c < t.cols.size(); ++c) {
-        t.cols[c] = std::max(90, int(double(width) * natural[c] / sum));
-        left -= t.cols[c];
+    if (sum > width && !t.cols.empty()) {
+      // Too wide for the page: a column that needs no more than its fair share keeps its width; the rest share
+      // what is left, each at least its longest word, the wide ones taking more as they need more.
+      int n = int(t.cols.size()), fair = width / n, left = width;
+      std::vector<bool> fixed(size_t(n), false);
+      for (bool again = true; again;) {  // (one fixed may leave the others a bigger fair share)
+        again = false;
+        int open = 0;
+        for (int c = 0; c < n; ++c) open += !fixed[size_t(c)];
+        if (open == 0) break;
+        fair = left / open;
+        for (int c = 0; c < n; ++c)
+          if (!fixed[size_t(c)] && natural[size_t(c)] <= fair) fixed[size_t(c)] = true, left -= natural[size_t(c)], again = true;
       }
-      if (left < 0 && !t.cols.empty()) t.cols.back() = std::max(60, t.cols.back() + left);
+      int need = 0, extra = 0;
+      for (int c = 0; c < n; ++c)
+        if (!fixed[size_t(c)]) need += word[size_t(c)], extra += natural[size_t(c)] - word[size_t(c)];
+      for (int c = 0; c < n; ++c) {
+        size_t k = size_t(c);
+        if (fixed[k]) continue;
+        if (left <= need) t.cols[k] = std::max(40, word[k] * left / std::max(1, need));  // (squeezed: words shrink alike)
+        else t.cols[k] = word[k] + (extra > 0 ? int(double(left - need) * (natural[k] - word[k]) / extra) : 0);
+      }
     }
     for (size_t k = i; k < j; ++k) {
       Block& b = blocks_[k];
@@ -453,7 +481,7 @@ void LibraryView::paginate(Cards& cards) {
       int h = 0;
       for (size_t c = 0; c < b.cells.size() && c < t.cols.size(); ++c) {
         RECT r{0, 0, t.cols[c] - kCellPad, 0};
-        DrawTextW(dc, b.cells[c].empty() ? L" " : b.cells[c].c_str(), -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        DrawTextW(dc, b.cells[c].empty() ? L" " : b.cells[c].c_str(), -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
         h = std::max(h, int(r.bottom));
       }
       b.h = std::min(avail - 40, h + 14);
@@ -566,7 +594,7 @@ ID3D11ShaderResourceView* LibraryView::spread(Cards& cards) {
         int cx = x0;
         for (size_t c = 0; c < b.cells.size() && c < t.cols.size(); ++c) {
           RECT cr{cx, tr.top + 5, cx + t.cols[c] - 18, tr.top + b.h};
-          DrawTextW(dc, b.cells[c].c_str(), -1, &cr, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+          DrawTextW(dc, b.cells[c].c_str(), -1, &cr, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);  // (a long word breaks, not cut)
           cx += t.cols[c];
         }
         continue;

@@ -1,5 +1,6 @@
 // The Library's core: pages read with their front lines and links, shelves, dust, search, the layout, picking a
 // book, the door's routes, and Markdown made plain.
+#include <algorithm>
 #include "core/library.h"
 #include <cmath>
 #include <cstdio>
@@ -108,7 +109,7 @@ static void test_layout() {
   Library lib = sample();
   double now = iso_days("2026-12-15");
   LibraryLayout lay = library_layout(lib, now);
-  CHECK(lay.cases.size() == 3);  // rz top level, rz plans, fullimmersion's top level
+  CHECK(lay.cases.size() == 2);  // rz's two small folders share a case; fullimmersion's top level
   CHECK(lay.books.size() == 6);  // five on shelves, one paper
   CHECK(lay.radius >= 8);
   for (auto& c : lay.cases) {
@@ -116,8 +117,14 @@ static void test_layout() {
     CHECK(c.base.y == lay.floor_y);
     CHECK(dot(c.out, c.base) < 0);  // facing in
   }
-  CHECK(lay.cases[0].label == "rz");
-  CHECK(lay.cases[1].label == "rz · plans");
+  CHECK(lay.cases[0].label == "rz · top, plans");
+  CHECK(lay.cases[0].shelves.size() == 2 && lay.cases[0].rows == 1);
+  CHECK(lay.cases[1].label == "fullimmersion" && lay.cases[1].shelves.size() == 1);
+  {
+    size_t on = 0;
+    for (auto& c : lay.cases) on += c.pages.size();
+    CHECK(on == 5);  // every shelved page counted on exactly one case
+  }
   // Each book inside the ring and above the floor; the paper on the table.
   for (auto& b : lay.books) {
     const LibPage& p = lib.pages[size_t(b.page)];
@@ -176,6 +183,33 @@ static void test_many() {
     if (std::fabs(a.centre.y - b.centre.y) > 0.01f || length(a.out - b.out) > 1e-4f) continue;
     CHECK(dot(b.centre - a.centre, a.along) >= a.half[0] + b.half[0] - 1e-4f);
   }
+  // Every book's ends inside its case's sides.
+  for (auto& c : lay.cases)
+    for (auto& b : lay.books) {
+      if (std::find(c.pages.begin(), c.pages.end(), b.page) == c.pages.end()) continue;
+      Vec3 rel = b.centre - c.base;
+      CHECK(std::fabs(dot(rel, c.along)) + b.half[0] <= c.width / 2 - 0.06f + 1e-4f);
+    }
+}
+
+static void test_small_folders() {
+  // Twelve folders of two pages each and one of twenty: the big one has its case, the small ones share.
+  Library lib;
+  lib.wings.push_back({"rz", ""});
+  for (int i = 0; i < 20; ++i) lib.add("rz", false, "big/p" + std::to_string(i) + ".md", std::string(3000, 'x'));
+  for (int k = 0; k < 12; ++k)
+    for (int i = 0; i < 2; ++i)
+      lib.add("rz", false, "f" + std::to_string(10 + k) + "/p" + std::to_string(i) + ".md", std::string(2000, 'y'));
+  lib.finish();
+  LibraryLayout lay = library_layout(lib, iso_days("2026-12-15"));
+  CHECK(lay.cases.size() >= 2 && lay.cases.size() <= 3);
+  CHECK(lay.cases[0].label == "big" && lay.cases[0].pages.size() == 20);
+  CHECK(lay.cases[1].shelves.size() >= 6);
+  CHECK(lay.cases[1].label.find("f10, f11, f12 +") == 0);
+  size_t on = 0, folders = 0;
+  for (auto& c : lay.cases) on += c.pages.size(), folders += c.shelves.size();
+  CHECK(on == 44 && folders == 13);
+  for (auto& c : lay.cases) CHECK(c.rows >= 1 && c.rows <= 5);
 }
 
 static void test_door() {
@@ -259,6 +293,7 @@ int main() {
   test_search();
   test_layout();
   test_many();
+  test_small_folders();
   test_door();
   test_plain();
   test_disk();

@@ -329,6 +329,8 @@ constexpr float kBoard = 0.035f, kSide = 0.06f;
 constexpr float kCaseGap = 0.35f, kWingGap = 1.6f;
 constexpr float kBookDepth = 0.34f;
 constexpr float kTableR = 1.7f, kTableTop = 0.95f;
+constexpr float kFolderGap = 0.16f;   // between two folders sharing a case
+constexpr size_t kSmallFolder = 6;    // a folder of this many pages or fewer shares a case
 
 void hsv(float h, float s, float v, float rgb[3]) {
   float r = std::fabs(h * 6 - 3) - 1, g = 2 - std::fabs(h * 6 - 2), b = 2 - std::fabs(h * 6 - 4);
@@ -349,6 +351,10 @@ void spine_rgb(const LibPage& p, float dust, float rgb[3]) {
   float q = std::round(dust * 4) / 4;
   const float grey[3] = {0.24f, 0.23f, 0.215f};
   for (int k = 0; k < 3; ++k) rgb[k] = rgb[k] + (grey[k] - rgb[k]) * (q * 0.8f);
+}
+
+float book_thick(const LibPage& p) {
+  return std::clamp(0.035f + std::sqrt(float(p.text.size())) * 0.00045f, 0.04f, 0.24f);
 }
 
 std::string case_label(const Library& lib, const LibShelf& s, int part) {
@@ -376,51 +382,110 @@ LibraryLayout library_layout(const Library& lib, double now) {
     int rows = 1;
   };
   std::vector<CaseFill> fills;
-  const float usable = kCaseWidth - 2 * kSide - 0.06f;
+  const float usable = kCaseWidth - 2 * kSide - 0.16f;  // (a hand's width spare at each end)
   std::vector<int> papers;
+  auto book_of_page = [&](int pi, float x, int row) {
+    const LibPage& p = lib.pages[size_t(pi)];
+    Pending b;
+    b.b.page = pi;
+    b.b.half[0] = book_thick(p) / 2;
+    b.b.half[1] = (0.46f + 0.16f * hash01(p.id, 3)) / 2;
+    b.b.half[2] = kBookDepth / 2;
+    b.b.dust = dust_of(p, now);
+    b.b.lean = b.b.dust >= 1 && hash32(p.id, 9) % 3 == 0 ? 0.12f : 0;
+    spine_rgb(p, b.b.dust, b.b.rgb);
+    b.x = x + b.b.half[0];
+    b.row = row;
+    return b;
+  };
+  auto step_of = [&](const Pending& b) { return 2 * b.b.half[0] + 0.004f + (b.b.lean > 0 ? 0.06f : 0); };
+  auto put = [&](CaseFill& f, const Pending& b, float x_after) {
+    f.books.push_back(b);
+    f.c.pages.push_back(b.b.page);
+    f.used = std::max(f.used, x_after);
+    f.rows = std::max(f.rows, b.row + 1);
+  };
+  // A wing's folders in order, each its own case (or cases); then its small folders, a few to a shared case.
+  std::vector<int> small_folders;
+  auto flush_small = [&]() {
+    CaseFill* f = nullptr;
+    float x = 0;
+    int row = 0;
+    std::vector<std::string> names;
+    auto finish_case = [&]() {
+      if (!f) return;
+      std::string name;
+      for (size_t k = 0; k < names.size() && k < 3; ++k) name += (k ? ", " : "") + names[k];
+      if (names.size() > 3) name += " +" + std::to_string(names.size() - 3);
+      if (names.size() == 1) f->c.label = case_label(lib, lib.shelves[size_t(f->c.shelf)], 1);
+      else f->c.label = lib.wings.size() > 1 ? f->wing + " · " + name : name;
+      names.clear();
+    };
+    for (int si : small_folders) {
+      const LibShelf& s = lib.shelves[size_t(si)];
+      float len = 0;
+      for (int pi : s.pages) len += book_thick(lib.pages[size_t(pi)]) + 0.07f;
+      bool fits_row = f && x + kFolderGap + len <= usable;
+      if (f && !fits_row && row + 1 < kRows) ++row, x = 0, fits_row = true;
+      if (!f || !fits_row) {
+        finish_case();
+        fills.emplace_back();
+        f = &fills.back();
+        f->c.shelf = si;
+        f->wing = s.wing;
+        x = 0, row = 0;
+      } else if (x > 0) {
+        x += kFolderGap;
+      }
+      f->c.shelves.push_back(si);
+      names.push_back(s.name.empty() ? "top" : s.name);
+      for (int pi : s.pages) {
+        Pending b = book_of_page(pi, x, row);
+        x += step_of(b);
+        put(*f, b, x);
+      }
+    }
+    finish_case();
+    small_folders.clear();
+  };
   for (size_t si = 0; si < lib.shelves.size(); ++si) {
     const LibShelf& s = lib.shelves[si];
     if (s.pile) {
       papers.insert(papers.end(), s.pages.begin(), s.pages.end());
       continue;
     }
+    if (si > 0 && lib.shelves[si - 1].wing != s.wing) flush_small();
+    if (s.pages.size() <= kSmallFolder) {
+      small_folders.push_back(int(si));
+      continue;
+    }
     int part = 0;
     float x = 0;
     int row = kRows;  // full: start a case
     for (int pi : s.pages) {
-      const LibPage& p = lib.pages[size_t(pi)];
-      float thick = std::clamp(0.035f + std::sqrt(float(p.text.size())) * 0.00045f, 0.04f, 0.24f);
+      float thick = book_thick(lib.pages[size_t(pi)]);
       if (row >= kRows || x + thick > usable) {
         if (row < kRows && x + thick > usable) ++row, x = 0;
         if (row >= kRows) {
           CaseFill f;
           f.c.shelf = int(si);
+          f.c.shelves = {int(si)};
           f.c.label = case_label(lib, s, ++part);
           f.wing = s.wing;
           fills.push_back(std::move(f));
           row = 0, x = 0;
         }
       }
-      Pending b;
-      b.b.page = pi;
-      b.b.half[0] = thick / 2;
-      b.b.half[1] = (0.46f + 0.16f * hash01(p.id, 3)) / 2;
-      b.b.half[2] = kBookDepth / 2;
-      b.b.dust = dust_of(p, now);
-      b.b.lean = b.b.dust >= 1 && hash32(p.id, 9) % 3 == 0 ? 0.12f : 0;
-      spine_rgb(p, b.b.dust, b.b.rgb);
-      b.x = x + thick / 2;
-      b.row = row;
-      x += thick + 0.004f + (b.b.lean > 0 ? 0.06f : 0);
-      fills.back().books.push_back(b);
-      fills.back().used = std::max(fills.back().used, x);
-      fills.back().rows = std::max(fills.back().rows, row + 1);
+      Pending b = book_of_page(pi, x, row);
+      x += step_of(b);
+      put(fills.back(), b, x);
     }
     if (part > 1) {  // "(1)" on the first of several
       for (auto& f : fills)
         if (f.c.shelf == int(si) && f.c.label == case_label(lib, s, 1)) f.c.label = case_label(lib, s, 1) + " (1)";
     }
   }
+  flush_small();
   // Each case as tall as its rows of books, and a case of one row only as wide as it needs.
   for (auto& f : fills) {
     f.c.rows = f.rows;
@@ -444,12 +509,11 @@ LibraryLayout library_layout(const Library& lib, double now) {
     f.c.base = d * lay.radius + Vec3{0, lay.floor_y, 0};
     f.c.depth = kCaseDepth;
     f.c.height = kPlinth + float(f.rows) * kRowHeight + kCaseTop;
-    const float room = f.c.width - 2 * kSide - 0.06f;
     lay.cases.push_back(f.c);
     for (auto& b : f.books) {
       BookPlace bp = b.b;
       float row_floor = kPlinth + float(f.rows - 1 - b.row) * kRowHeight + kBoard;  // above the base (on the floor)
-      Vec3 left = f.c.base - f.c.along * ((f.rows > 1 ? room : f.used) / 2);  // (one row: in the middle)
+      Vec3 left = f.c.base - f.c.along * ((f.rows > 1 ? usable : f.used) / 2);  // (one row: in the middle)
       bp.along = f.c.along, bp.up = up, bp.out = f.c.out;
       if (bp.lean > 0) {  // tipped over along the shelf, round its foot
         float c = std::cos(bp.lean), sn = std::sin(bp.lean);

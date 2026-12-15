@@ -449,6 +449,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     draws_.push_back(d);
   }
   beams_.clear();
+  const bool shelves = library_.among_shelves(cam_.pos);  // (there the stars' lines fade, not to cross the books)
   for (auto& l : mind_lines(map_, hovered_ >= 0 ? hovered_ : chosen_, spin_)) {
     Beam b;
     b.from = l.from, b.to = l.to;
@@ -456,6 +457,7 @@ void MindView::frame(float dt, bool keys, HWND hwnd, Renderer& r, Cards& cards) 
     float away = length((l.from + l.to) * 0.5f - cam_.pos);
     b.width = l.width * std::clamp(away / 60.0f, 1.0f, 3.0f);
     for (int k = 0; k < 4; ++k) b.rgba[k] = l.rgba[k];
+    if (shelves) b.rgba[3] *= 0.2f;
     b.behind = true;
     beams_.push_back(b);
   }

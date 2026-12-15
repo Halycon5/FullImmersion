@@ -95,8 +95,10 @@ struct BookPlace {
   float lean = 0;        // radians it leans along the shelf
 };
 struct CasePlace {
-  int shelf = -1;
-  std::string label;     // "plans", "plans (2)"
+  int shelf = -1;        // its (first) folder
+  std::vector<int> shelves;  // every folder with books in it: one, or a few small ones sharing
+  std::vector<int> pages;    // the pages on it
+  std::string label;     // "plans", "plans (2)", or "lore, maps, tools" when they share
   Vec3 base;             // the middle of its front edge, on the floor
   Vec3 along, out;       // unit: its width (left to right as you face it), and towards the centre
   float width = 0, height = 0, depth = 0;
