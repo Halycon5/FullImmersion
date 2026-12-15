@@ -7,6 +7,8 @@
 //       era\accounts.json   the Era accounts list, as Era answered it (accounts__list_financial_accounts)
 //       era\recurring.json  the Era recurring payments (transactions__list_recurring_charges, outflow)
 //       era\cashflow.json   this month's money in and out (insights__get_cash_flow_summary, month_to_date)
+//       finance\bank.json   the whole bank board in board_to_json's shape, built from Claude's Personal Finance;
+//                           when present it is used instead of the era\ files
 //       tasks.json          {"as_of", "tasks": [{"title", "state", "detail"?, "who"?}]}
 //       <id>.board.json     any board ready-made, in the shape board_to_json writes
 //       places.json         where boards stand, by id: {"bank": {"x", "y", "z", "yaw", "width"}, ...}

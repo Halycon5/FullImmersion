@@ -152,7 +152,8 @@ Their data is files on Milk's PC, never in git: `%APPDATA%\FullImmersion\boards`
 (ignored). A scheduled Claude task with her Era Context connector writes Era's own answers there every 3 hours
 (`era\accounts.json`, `era\recurring.json`, `era\cashflow.json`) and `tasks.json`; the app reads the folders every
 few seconds and makes the boards itself (`src/core/boards.h`). The app holds no keys and calls nothing outside the
-PC. `places.json` there moves a board (`{"bank": {"x", "y", "z", "yaw", "width"}}`, metres round the desk). Agents
+PC. A bank board built from Claude's Personal Finance can be dropped in as `finance\bank.json` (the board shape in
+`src/core/boards.h`); when it's there it replaces the bank made from the `era\` files. `places.json` there moves a board (`{"bank": {"x", "y", "z", "yaw", "width"}}`, metres round the desk). Agents
 can put up boards of their own through the door: `POST /board`, `POST /unboard`, `GET /boards`.
 
 **S0, the spikes** (done). Three small programs that proved the hard parts on Milk's PC (Windows 11, RTX 3060,
